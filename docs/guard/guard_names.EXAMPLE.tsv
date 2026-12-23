@@ -8,3 +8,5 @@ n004	ext	.qzk	file	made-up extension rule
 n005	prefix	.mxenv	file	made-up file prefix rule
 n006	glob	*plugh*	any	made-up glob rule
 n007	name_exact	hidden-quokka	dir	made-up pruned folder
+n008	dir	Grue Cellar	dir	made-up folder name; guards everything under it
+n009	any	zorkmid	any	same as dir

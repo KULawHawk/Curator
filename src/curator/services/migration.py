@@ -850,7 +850,12 @@ class MigrationService:
         if build_policy.SHARED_DESTINATIONS or self.source_repo is None:
             return
         source = self.source_repo.get(source_id)
-        if source is not None and source.share_visibility != "private":
+        if source is None:
+            raise problems.StepFailed(
+                f"{source_id} is not a known source, so nothing was moved. "
+                "Nobody can say whether it is shared."
+            )
+        if source.share_visibility != "private":
             raise problems.StepFailed(
                 f"{source_id} is shared ({source.share_visibility}), so nothing was moved. "
                 "Use `curator export-clean` to make cleaned copies there."
@@ -1892,6 +1897,9 @@ class MigrationService:
         request returned ``None``). Raises :class:`OSError` for anything less
         than the whole file.
         """
+        stat = self._hook_first_result(
+            "curator_source_stat", source_id=source_id, file_id=file_id,
+        )
         data = bytearray()
         while True:
             chunk = self._hook_first_result(
@@ -1906,12 +1914,11 @@ class MigrationService:
             if not chunk:
                 break
             data += chunk
-        stat = self._hook_first_result(
-            "curator_source_stat", source_id=source_id, file_id=file_id,
-        )
-        if stat is None:
-            raise OSError("the size could not be confirmed")
-        if len(data) != stat.size:
+            if stat is None:
+                raise OSError("the size could not be confirmed")
+            if len(data) > stat.size:
+                break  # more than there should be; do not read on for ever
+        if stat is not None and len(data) != stat.size:
             raise OSError(f"read {len(data)} of {stat.size} bytes")
         return bytes(data)
 

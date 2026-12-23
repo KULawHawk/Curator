@@ -29,13 +29,15 @@ ELSEWHERE = "not under that folder, so the answer is no"
 DEFAULT = "a damaged option falls back to the default"
 
 ACCEPTED: dict[str, tuple[int, str]] = {
+    "cli/main._is_console: (AttributeError, OSError, ValueError)":
+        (1, "not a real console, so the card is refused"),
     "cli/main._parse_set_value: (json.JSONDecodeError, ValueError)":
         (1, "the value is plain text, not JSON"),
     "cli/main._resolve_bundle: ValueError":
         (1, "not a full id, so it is looked up as the start of one"),
     "cli/main._resolve_file: (ValueError, AttributeError)":
         (1, "not an id, so it is looked up as a path"),
-    "cli/main._show_card: EOFError":
+    "cli/main.ask: EOFError":
         (1, "no answer; the batch is not approved"),
     "cli/main.doctor: ImportError":
         (2, "doctor prints that the package is missing"),
@@ -175,7 +177,7 @@ ACCEPTED: dict[str, tuple[int, str]] = {
         (1, MISSING),
     "services/override._offerable: (RetireError, OSError)":
         (1, "the file is not offered, so nothing happens to it"),
-    "services/override._read_review: (ValueError, TypeError)":
+    "services/override._still_allowed: (ValueError, TypeError)":
         (1, "an unclear time is refused a few lines below"),
     "services/override._replaceable: (RetireError, OSError)":
         (1, "not counted as a second copy, so the file is not offered"),

@@ -41,6 +41,7 @@ they print what *would* happen.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import datetime, timedelta
 from curator._compat.datetime import utcnow_naive
@@ -2788,15 +2789,41 @@ def cleanup_duplicates(
             )
 
 
+def _is_console(stream) -> bool:
+    """A window a person can read or type in, not a file, a pipe or nothing."""
+    try:
+        if not stream.isatty():
+            return False
+        if os.name != "nt":
+            return True
+        import ctypes  # Windows also calls the empty device "NUL" a terminal
+        import msvcrt
+        mode = ctypes.c_ulong()
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        return bool(ctypes.windll.kernel32.GetConsoleMode(
+            ctypes.c_void_p(handle), ctypes.byref(mode)))
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _at_a_console() -> bool:
+    return _is_console(sys.stdin) and _is_console(sys.stdout)
+
+
 def _show_card(rt: CuratorRuntime, batch_id: str) -> None:
     try:
+        if not _at_a_console():
+            raise OverrideError("The card needs a real console, with nothing piped in or out.")
         card = rt.override.card(batch_id)
         typer.echo(card.text)
-        try:
-            typed = input("Your name: ")
-        except EOFError:
-            typed = None
-        result = rt.override.approve(card, typed)
+
+        def ask(code: str) -> str | None:
+            typer.echo(f"\nCode for this batch, this time only: {code}")
+            try:
+                return input("Type the code: ")
+            except EOFError:
+                return None
+        result = rt.override.approve(card, ask)
     except OverrideError as e:
         raise _err_exit(rt, str(e)) from e
     _render_cleanup_apply(rt, result)

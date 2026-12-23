@@ -43,6 +43,14 @@ DECISIONS = [
     ("D:\\Stuff\\Hidden-Quokka\\sub\\ok.txt", False, "n007"),
     ("ＦＬＵＸ ｃａｐａｃｉｔｏｒ.txt", False, "n001"),
     ("fluxcapacitör.txt", False, None),
+    ("grue_CELLAR", True, "n008"),
+    ("D:\\Stuff\\Grue Cellar\\a\\b\\c\\ok.txt", False, "n008"),
+    ("ＧＲＵＥ cellar", True, "n008"),
+    ("grue cellar", False, None),  # a file of that name
+    ("grue cellars", True, None),
+    ("D:\\Zorkmid\\ok.txt", False, "n009"),
+    ("zorkmid.txt", False, None),
+    ("zorkmid", False, None),
 ]
 
 
@@ -79,7 +87,7 @@ class TestNames:
     def test_decisions(self, path, is_dir, rule):  # GF-01, G-01, G-02
         assert rules_only().guarded(path, is_dir) == rule
 
-    @pytest.mark.parametrize("rule_id", [f"n00{i}" for i in range(1, 8)])
+    @pytest.mark.parametrize("rule_id", [f"n00{i}" for i in range(1, 10)])
     def test_each_rule_is_needed(self, rule_id):  # G-10, GF-01 control
         text = "\n".join(ln for ln in EXAMPLE.split("\n") if not ln.startswith(rule_id))
         g = rules_only(text)
@@ -101,6 +109,8 @@ class TestNames:
         ((".qzk\tfile", ".qzk\tany"), "bad applies_to"),
         (("fluxcapacitor\tany", "Flux Capacitor\tany"), "not in the form"),
         (("*plugh*", ""), "not in the form"),
+        (("Grue Cellar\tdir", "Grue Cellar\tfile"), "bad applies_to"),
+        (("Grue Cellar", "--"), "not in the form"),  # would match every such name
         (("\tmade-up glob rule", ""), "wrong number of columns"),
     ])
     def test_any_mistake_rejects_the_file(self, change, says):  # G-05
@@ -139,9 +149,10 @@ class TestLoading:
         with pytest.raises(GuardError, match="No guard folder is set"):
             guard.current()
 
-    def test_optional_only_for_a_name_the_rules_guard(self, folder, kept, tmp_path):  # G-07
+    @pytest.mark.parametrize("name", ["Hidden-Quokka", "Grue Cellar"])
+    def test_optional_only_for_a_name_the_rules_guard(self, name, folder, kept, tmp_path):  # G-07
         listing = folder / guard.FOLDERS_FILE
-        listing.write_text(f"{kept}\n\n?{tmp_path / 'later' / 'Hidden-Quokka'}\n")
+        listing.write_text(f"{kept}\n\n?{tmp_path / 'later' / name}\n")
         assert len(Guard.load(folder).protected) == 2
         listing.write_text(f"{kept}\n?{tmp_path / 'Other'}\n")
         with pytest.raises(GuardError, match="line 2: this folder cannot be optional"):

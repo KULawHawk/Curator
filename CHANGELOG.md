@@ -34,6 +34,7 @@ versioning where reasonable.
 - `services/guard.py` reads two private files, `guard_names.tsv` and `protected_folders.txt`, from the folder given by `--guard-dir` or `CURATOR_GUARD_DIR`. There is no default and no built-in list. If either file is missing or wrong, nothing is read and the command exits 3.
 - Scanning, watching, hashing, file typing, cleanup, moves, organize, metadata stripping, the personal-data scan and the photo, document and music readers all ask the guard first. Guarded files are left out of the index, and messages give the rule id, never the name.
 - PDFs are listed but not opened unless the run has `--hash-pdf`.
+- `guard_names.tsv` may use the kind `dir` (or `any`): a folder name that guards the folder and everything under it, at any depth.
 - `docs/guard/` has examples with made-up names. The real files are in `.gitignore`.
 
 ### Approved folders
@@ -48,8 +49,10 @@ versioning where reasonable.
 ### Approval card for one batch
 
 - `cleanup duplicates --blocked-job "name"` writes a batch of exact duplicates when free space is below the owner's floor. Above the floor it says nothing. `--batch ID` shows the card after a second agent has written a PASS; Curator never writes one.
-- Only the owner's typed name approves, for that batch only. Files are read fresh three times: for the batch, for the card, and just before each move. Any that changed stay where they are.
-- Approved files go to the holding folder. The ledger line holds the batch, the typed name, the Chicago time, both SHA-256 values and the second agent's PASS. Nothing is purged.
+- Each showing has a new random 6-digit code. Only that code, typed back in a real console window, approves, and only that batch. It is never written to a file, log or ledger. A PASS that was withdrawn, or space that came back, while the card was on screen stops it.
+- A batch that lists a file twice, also under two names, or lists a file both to go and to keep, is refused.
+- Files are read fresh three times: for the batch, for the card, and just before each move. Any that changed stay where they are.
+- Approved files go to the holding folder. The ledger line holds the batch, "approved by one-time code", the Chicago time, both SHA-256 values and the second agent's PASS. Nothing is purged.
 - Never offered: files or masters off C:, in OneDrive, in the holding folder, guarded, or in a folder on the `never` list; system files; and files with no second copy on another disk, unless their folder is listed as rebuildable.
 - `[override]` in `curator.toml` must be filled in first.
 
@@ -79,6 +82,8 @@ Found by review:
 
 - **A short piece of a file is no longer taken for its end.** Copies between sources are read to the end and compared with the size the source reports. Fingerprints are checked against the size the scan saw, so none is stored for part of a file.
 - **A copy that could not be checked does not stay at the destination.** It goes to holding, and is reported if that fails. Before, the next run took it for a finished copy. Copies between sources are now always compared by SHA-256, also with `--no-verify-hash`.
+- A source that hands back more than the file's size is stopped, instead of being read until memory runs out.
+- A move to a destination the index does not know is refused, because nobody can say whether it is shared.
 - A worker that cannot lock the index stops. It used to carry on, so two workers could take the same file.
 - Also reported now: a plugin that did not load, a log entry that was not saved, an undo list that was set aside, an open-file check that could not look into every program, and project folders that could not be read.
 - An unreadable bundle member is listed as unreadable, not missing.

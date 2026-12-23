@@ -83,3 +83,15 @@ def test_no_job_is_saved_for_a_shared_destination(enabled):
         service.create_job(plan)
     with pytest.raises(StepFailed, match="shared"):
         service.apply(plan)
+
+
+def test_a_destination_the_index_does_not_know_is_refused(shared, monkeypatch):
+    """Nobody can say whether it is shared."""
+    from curator.storage.repositories import SourceRepository
+    go = shared("private")
+    real = SourceRepository.get
+    monkeypatch.setattr(SourceRepository, "get", lambda self, sid: (
+        None if sid == "local:out" else real(self, sid)))
+    r = go()
+    assert r.exit_code == 1 and "not a known source" in r.all
+    assert shared.source.exists() and list(shared.new.iterdir()) == []

@@ -56,13 +56,13 @@ def transfer(box, door):
     dst.parent.mkdir()
     src.write_bytes(DATA)
 
-    def go(verify=True):
+    def go(verify=True, indexed=None):
         problems.reset()
         entity = make_file_entity(source_id="local:a", source_path=str(src))
         service = make_service(file_repo=StubFileRepository([entity]))
         service.pm = pm
         move = make_move(src_path=str(src), dst_path=str(dst))
-        move.curator_id = entity.curator_id
+        move.curator_id, move.src_xxhash = entity.curator_id, indexed
         service._execute_one_cross_source(
             move, verify_hash=verify, src_source_id="local:a", dst_source_id="local:b")
         return move
@@ -155,6 +155,51 @@ def test_a_fingerprint_covers_the_whole_file(
         assert stored == hashlib.sha256(DATA).hexdigest() and report.errors == 0
     else:
         assert stored is None and report.errors == 1
+
+
+def test_a_source_that_never_ends_is_stopped(transfer):
+    """One that ignores ``offset`` would be read until memory runs out."""
+    reads = []
+
+    def same_again(offset, length, **_):
+        reads.append(offset)
+        assert len(reads) < 50, "still reading"
+        return [b"x" * length]
+    transfer.pm.set_hook("curator_source_read_bytes", same_again)
+    move = transfer.go()
+    assert move.outcome == MigrationOutcome.FAILED and "of 204800" in move.error
+    assert transfer.src.exists() and not transfer.dst.exists()
+
+
+@pytest.mark.parametrize("error", ["PermissionError", "GuardError"])
+def test_the_real_reason_reaches_the_caller(error, transfer):
+    from curator.services.guard import GuardError
+    kind = {"PermissionError": PermissionError, "GuardError": GuardError}[error]
+
+    def refuse(**_):
+        raise kind("the real reason")
+    transfer.pm.set_hook("curator_source_read_bytes", refuse)
+    move = transfer.go()
+    assert move.outcome == MigrationOutcome.FAILED and "the real reason" in move.error
+
+
+def test_a_copy_that_does_not_match_the_index_is_refused(transfer):
+    """The source changed since the scan; the index still has the old xxhash."""
+    move = transfer.go(indexed="0" * 32)
+    assert move.outcome == MigrationOutcome.HASH_MISMATCH
+    assert transfer.src.exists() and not transfer.dst.exists()
+
+
+def test_a_file_that_grew_gets_no_fingerprint(box, services, repos, local_source):
+    from curator.services.hash_pipeline import HashPipeline
+    f = box / "log.txt"
+    f.write_text("one line")
+    services.scan.scan(source_id="local", root=str(box))
+    entity = repos.files.find_by_path("local", str(f))
+    entity.size, entity.sha256 = entity.size - 3, None
+    pipeline = next(v for v in vars(services.scan).values() if isinstance(v, HashPipeline))
+    _files, stats = pipeline.process([entity])
+    assert stats.errors == 1 and entity.sha256 is None
 
 
 # ---- the same through the real command ----

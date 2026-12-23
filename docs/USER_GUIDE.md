@@ -51,17 +51,18 @@ Files in the holding folder wait 72 hours. For one batch of exact duplicates you
 ```toml
 [override]
 batches = "X:\\path\\to\\batches"   # batch files and reviews
-approver = "Your Name"            # exactly as you will type it
-floor_gb = 20                     # offered only below this much free space
-never = ["X:\\folder"]            # never offered; [] if there are none
+floor_gb = 20                     # offered only below this much free space on C:
+never = ["X:\\folder"]            # never offered; name at least one
 rebuildable = []                  # folders that need no second copy elsewhere
 ```
 
 1. `curator cleanup duplicates --blocked-job "name of the job"` writes a batch.
 2. A different agent checks it and writes `<batch>.review.json` beside it: `{"batch_sha256": "...", "verdict": "PASS", "who": "...", "time": "2026-01-31T12:00:00-06:00"}`.
-3. `curator cleanup duplicates --batch <batch>` shows the card with every file. Type your name to approve that batch.
+3. `curator cleanup duplicates --batch <batch>` shows the card with every file and a new 6-digit code. Type the code to approve that batch. A wrong answer ends it; show the card again for another code.
 
-The files move to the holding folder. That frees no space until they are purged, which Curator does not do.
+The card works only in a real console window, with nothing piped in or out. The code is never saved. The files move to the holding folder, which frees no space until they are purged; Curator does not do that.
+
+Curator cannot check who wrote a review: the second agent is whoever the file says, and the PASS time is the one it gives. Nor can it tell who is at the keyboard. A program that controls your screen could read the code.
 
 ## When to reach for Curator
 

@@ -88,6 +88,8 @@ class Rule:
             return low.startswith(self.value)
         if self.kind == "glob":
             return fnmatch.fnmatchcase(low, self.value)
+        if self.kind in ("dir", "any"):  # a folder name, and everything under it
+            return is_dir and normalise(name) == normalise(self.value)
         return low == self.value  # name_exact
 
 
@@ -98,6 +100,8 @@ _KINDS = {
     "ext": ({"file"}, lambda v: len(v) > 1 and v[0] == "." and v == v.lower()),
     "prefix": ({"file"}, lambda v: v == v.lower()),
     "glob": ({"any", "dir", "file"}, lambda v: v == v.lower()),
+    "dir": ({"any", "dir"}, lambda v: bool(normalise(v))),
+    "any": ({"any", "dir"}, lambda v: bool(normalise(v))),
     "name_exact": ({"dir"}, lambda v: v == v.lower()),
 }
 

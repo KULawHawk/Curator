@@ -430,18 +430,17 @@ def _setup_pm_for_transfer(
     # The read hook is called twice in the happy path: once for src,
     # once for dst-verify. We supply BOTH sequences via a single FIFO
     # queue (src chunks first, then read-back chunks).
-    # Each file ends with b"", and its size is what was handed out.
+    # Each file ends with b"". Its size is asked for once, before its first
+    # chunk, which is when the next file starts.
     files = iter([c for c in (read_bytes_chunks, read_back_chunks) if c is not None])
-    now = SimpleNamespace(chunks=iter(()), size=0)
+    now = SimpleNamespace(chunks=iter(()))
 
-    def read_bytes(offset, **kwargs):
-        if offset == 0:
-            now.chunks, now.size = iter(next(files, read_bytes_chunks or [None])), 0
-        chunk = next(now.chunks, b"")
-        now.size += len(chunk or b"")
-        return [chunk]
-    pm.set_hook("curator_source_read_bytes", read_bytes)
-    pm.set_hook("curator_source_stat", lambda **_: [SimpleNamespace(size=now.size)])
+    def stat(**_):
+        chunks = next(files, read_bytes_chunks or [None])
+        now.chunks = iter(chunks)
+        return [SimpleNamespace(size=sum(len(c or b"") for c in chunks))]
+    pm.set_hook("curator_source_stat", stat)
+    pm.set_hook("curator_source_read_bytes", lambda **_: [next(now.chunks, b"")])
 
     def write(**kwargs):
         if write_raises is not None:
