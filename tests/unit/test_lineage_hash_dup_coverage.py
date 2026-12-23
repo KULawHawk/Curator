@@ -20,14 +20,14 @@ from curator.plugins.core.lineage_hash_dup import Plugin
 NOW = datetime(2026, 5, 13, 12, 0, 0)
 
 
-def _make_entity(*, curator_id: UUID, xxhash: str) -> FileEntity:
+def _make_entity(*, curator_id: UUID, sha256: str) -> FileEntity:
     return FileEntity(
         curator_id=curator_id,
         source_id="local",
         source_path=f"/{curator_id}.txt",
         size=10,
         mtime=NOW,
-        xxhash3_128=xxhash,
+        sha256=sha256,
     )
 
 
@@ -38,8 +38,8 @@ def test_canonicalizes_so_smaller_curator_id_is_from():
     # Construct UUIDs where str(a) > str(b)
     bigger = UUID("ffffffff-ffff-ffff-ffff-ffffffffffff")
     smaller = UUID("00000000-0000-0000-0000-000000000001")
-    file_a = _make_entity(curator_id=bigger, xxhash="hash_x")
-    file_b = _make_entity(curator_id=smaller, xxhash="hash_x")
+    file_a = _make_entity(curator_id=bigger, sha256="hash_x")
+    file_b = _make_entity(curator_id=smaller, sha256="hash_x")
 
     edge = plugin.curator_compute_lineage(file_a=file_a, file_b=file_b)
     assert edge is not None
@@ -57,8 +57,8 @@ def test_returns_edge_when_called_in_canonical_order():
     plugin = Plugin()
     smaller = UUID("00000000-0000-0000-0000-000000000001")
     bigger = UUID("ffffffff-ffff-ffff-ffff-ffffffffffff")
-    file_a = _make_entity(curator_id=smaller, xxhash="hash_y")
-    file_b = _make_entity(curator_id=bigger, xxhash="hash_y")
+    file_a = _make_entity(curator_id=smaller, sha256="hash_y")
+    file_b = _make_entity(curator_id=bigger, sha256="hash_y")
 
     edge = plugin.curator_compute_lineage(file_a=file_a, file_b=file_b)
     assert edge is not None

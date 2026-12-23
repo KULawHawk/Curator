@@ -210,6 +210,7 @@ class TestCacheHit:
             source_id="local", source_path="/x",
             mtime=datetime(2026, 1, 1), size=100,
             xxhash3_128="cached_hash", md5="cached_md5", fuzzy_hash=None,
+            sha256="cached_sha",
             computed_at=datetime(2026, 1, 1),
         )
         pm = _make_pm_from_bytes({"/x": b"x" * 100})  # shouldn't be called
@@ -219,6 +220,7 @@ class TestCacheHit:
         assert stats.cache_hits == 1
         assert stats.files_hashed == 0  # didn't actually hash
         assert files[0].xxhash3_128 == "cached_hash"
+        assert files[0].sha256 == "cached_sha"
 
 
 # ---------------------------------------------------------------------------

@@ -60,16 +60,16 @@ class FileRepository:
                 INSERT INTO files (
                     curator_id, source_id, source_path,
                     size, mtime, ctime, inode,
-                    xxhash3_128, md5, fuzzy_hash,
+                    sha256, xxhash3_128, md5, fuzzy_hash,
                     file_type, extension, file_type_confidence,
                     seen_at, last_scanned_at, deleted_at,
                     status, supersedes_id, expires_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     cid, file.source_id, file.source_path,
                     file.size, file.mtime, file.ctime, file.inode,
-                    file.xxhash3_128, file.md5, file.fuzzy_hash,
+                    file.sha256, file.xxhash3_128, file.md5, file.fuzzy_hash,
                     file.file_type, file.extension, file.file_type_confidence,
                     file.seen_at, file.last_scanned_at, file.deleted_at,
                     file.status, supersedes_str, file.expires_at,
@@ -93,7 +93,7 @@ class FileRepository:
                 UPDATE files SET
                     source_id = ?, source_path = ?,
                     size = ?, mtime = ?, ctime = ?, inode = ?,
-                    xxhash3_128 = ?, md5 = ?, fuzzy_hash = ?,
+                    sha256 = ?, xxhash3_128 = ?, md5 = ?, fuzzy_hash = ?,
                     file_type = ?, extension = ?, file_type_confidence = ?,
                     seen_at = ?, last_scanned_at = ?, deleted_at = ?,
                     status = ?, supersedes_id = ?, expires_at = ?
@@ -102,7 +102,7 @@ class FileRepository:
                 (
                     file.source_id, file.source_path,
                     file.size, file.mtime, file.ctime, file.inode,
-                    file.xxhash3_128, file.md5, file.fuzzy_hash,
+                    file.sha256, file.xxhash3_128, file.md5, file.fuzzy_hash,
                     file.file_type, file.extension, file.file_type_confidence,
                     file.seen_at, file.last_scanned_at, file.deleted_at,
                     file.status, supersedes_str, file.expires_at,
@@ -179,8 +179,16 @@ class FileRepository:
     # Multi-entity reads
     # ------------------------------------------------------------------
 
+    def find_by_sha256(self, sha256: str, *, include_deleted: bool = False) -> list[FileEntity]:
+        """Find all files with this content. Used for duplicate detection."""
+        sql = "SELECT * FROM files WHERE sha256 = ?"
+        if not include_deleted:
+            sql += " AND deleted_at IS NULL"
+        cursor = self.db.conn().execute(sql, (sha256,))
+        return [self._row_to_entity(row) for row in cursor.fetchall()]
+
     def find_by_hash(self, xxhash3_128: str, *, include_deleted: bool = False) -> list[FileEntity]:
-        """Find all files with this xxhash. Used for duplicate detection."""
+        """Find all files with this xxhash. A hint, not proof of a duplicate."""
         sql = "SELECT * FROM files WHERE xxhash3_128 = ?"
         if not include_deleted:
             sql += " AND deleted_at IS NULL"
@@ -442,6 +450,7 @@ class FileRepository:
             mtime=row["mtime"],
             ctime=row["ctime"],
             inode=row["inode"],
+            sha256=row["sha256"],
             xxhash3_128=row["xxhash3_128"],
             md5=row["md5"],
             fuzzy_hash=row["fuzzy_hash"],

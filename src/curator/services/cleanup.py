@@ -19,7 +19,7 @@ apply-mode plumbing:
     temp files (*.tmp), and freedesktop trash (.Trash-*).
 
   * **find_duplicates(...)** — (v0.28) groups indexed files by
-    ``xxhash3_128`` content hash, picks a canonical keeper per group
+    SHA-256 content hash, picks a canonical keeper per group
     via configurable strategy (shortest_path / longest_path / oldest /
     newest / keep_under), and flags the rest as removable. The dedup
     layer leverages Curator's existing hash index from Phase Alpha.
@@ -128,7 +128,7 @@ KEEP_STRATEGIES: tuple[str, ...] = (
 
 # Match-kind values for find_duplicates (v0.30).
 MATCH_KINDS: tuple[str, ...] = (
-    "exact",  # bit-identical via xxhash3_128 (v0.28)
+    "exact",  # bit-identical via SHA-256
     "fuzzy",  # near-duplicates via MinHash-LSH on fuzzy_hash (v0.30)
 )
 
@@ -485,7 +485,7 @@ class CleanupService:
         Two match modes:
 
           * ``match_kind="exact"`` (default, v0.28): groups files by
-            ``xxhash3_128``. Bit-identical content only. Fast, accurate,
+            SHA-256. Bit-identical content only. Fast, accurate,
             zero false positives.
 
           * ``match_kind="fuzzy"`` (v0.30): groups files by MinHash-LSH
@@ -553,7 +553,7 @@ class CleanupService:
         # Pull all hashed, non-deleted files matching the source/prefix.
         try:
             query = FileQuery(
-                has_xxhash=True,
+                has_sha256=True,
                 source_ids=[source_id] if source_id else None,
                 source_path_starts_with=root_prefix,
                 deleted=False,
@@ -566,12 +566,13 @@ class CleanupService:
             report.completed_at = utcnow_naive()
             return report
 
-        # Group by xxhash3_128.
+        # Group by SHA-256. Files indexed before it was stored have none, so
+        # they are never called duplicates until they are scanned again.
         by_hash: dict[str, list[FileEntity]] = {}
         for f in candidates:
-            if f.xxhash3_128 is None:  # defensive; FileQuery filters this out
+            if f.sha256 is None:  # defensive; FileQuery filters this out
                 continue
-            by_hash.setdefault(f.xxhash3_128, []).append(f)
+            by_hash.setdefault(f.sha256, []).append(f)
 
         # For each group with >1 file, pick keeper + emit findings for the rest.
         for hash_key, group in by_hash.items():

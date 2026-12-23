@@ -251,23 +251,23 @@ class TestFindDuplicatesQueryFailure:
 
 
 class TestFindDuplicatesNullHashSkip:
-    def test_files_with_null_xxhash_skipped(self):
-        """Line 559: defensive skip for candidates with xxhash3_128=None."""
+    def test_files_with_null_sha256_skipped(self):
+        """Line 559: defensive skip for candidates with sha256=None."""
         from curator.models import FileEntity
         from curator._compat.datetime import utcnow_naive
 
         # Two candidates with same hash + one with None hash
         f1 = FileEntity(
             source_id="local", source_path="/a", size=1, mtime=utcnow_naive(),
-            xxhash3_128="aa",
+            sha256="aa",
         )
         f2 = FileEntity(
             source_id="local", source_path="/b", size=1, mtime=utcnow_naive(),
-            xxhash3_128="aa",
+            sha256="aa",
         )
         f3 = FileEntity(
             source_id="local", source_path="/c", size=1, mtime=utcnow_naive(),
-            xxhash3_128=None,
+            sha256=None,
         )
         file_repo = MagicMock()
         file_repo.query.return_value = [f1, f2, f3]

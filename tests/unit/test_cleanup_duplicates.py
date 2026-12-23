@@ -101,7 +101,7 @@ def _seed(
             source_path=path,
             size=size,
             mtime=mtime,
-            xxhash3_128=hash_hex,
+            sha256=hash_hex,
             extension=Path(path).suffix.lower() or None,
         )
         file_repo.upsert(entity)

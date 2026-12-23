@@ -188,6 +188,7 @@ class FileInspectDialog(QDialog):
             ("Modified", _format_dt(f.mtime)),
             ("Created", _format_dt(f.ctime)),
             ("Inode", _stringify(f.inode)),
+            ("SHA-256", f.sha256 or ""),
             ("xxhash3_128", f.xxhash3_128 or ""),
             ("MD5", f.md5 or ""),
             ("Fuzzy hash", f.fuzzy_hash or ""),
@@ -1675,7 +1676,7 @@ class GroupDialog(QDialog):
         # Match kind + similarity threshold (same row)
         row3 = QHBoxLayout()
         row3.addWidget(QLabel("Match kind:"))
-        self._rb_exact = QRadioButton("exact (xxhash3_128)")
+        self._rb_exact = QRadioButton("exact (SHA-256)")
         self._rb_exact.setChecked(True)
         self._rb_fuzzy = QRadioButton("fuzzy (MinHash-LSH)")
         self._rb_exact.toggled.connect(self._on_match_kind_changed)

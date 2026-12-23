@@ -187,7 +187,7 @@ class LineageService:
 
         Uses indexed columns to avoid O(n²). Sources of candidates:
 
-          * Same xxhash3_128  -> DUPLICATE candidates
+          * Same sha256       -> DUPLICATE candidates
           * Same size         -> NEAR_DUPLICATE / DERIVED_FROM candidates
           * Has fuzzy_hash    -> NEAR_DUPLICATE candidates (we have one too)
           * Same parent dir   -> VERSION_OF candidates
@@ -196,9 +196,9 @@ class LineageService:
         """
         candidates: dict[UUID, FileEntity] = {}
 
-        # Same xxhash bucket
-        if file.xxhash3_128:
-            for f in self.files.find_by_hash(file.xxhash3_128):
+        # Same content
+        if file.sha256:
+            for f in self.files.find_by_sha256(file.sha256):
                 if f.curator_id != file.curator_id:
                     candidates[f.curator_id] = f
 

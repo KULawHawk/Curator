@@ -280,6 +280,7 @@ def inspect(
             "extension": file.extension,
             "file_type": file.file_type,
             "file_type_confidence": file.file_type_confidence,
+            "sha256": file.sha256,
             "xxhash3_128": file.xxhash3_128,
             "md5": file.md5,
             "fuzzy_hash": file.fuzzy_hash,
@@ -308,6 +309,8 @@ def inspect(
     console.print(f"  [dim]mtime[/]      {file.mtime}")
     console.print(f"  [dim]extension[/]  {file.extension}")
     console.print(f"  [dim]file_type[/]  {file.file_type} (confidence {file.file_type_confidence:.2f})")
+    if file.sha256:
+        console.print(f"  [dim]sha256[/]     {file.sha256}")
     if file.xxhash3_128:
         console.print(f"  [dim]xxhash3_128[/] {file.xxhash3_128}")
     if file.md5:
@@ -420,7 +423,7 @@ def group(
         help="Strategy for selecting primary: oldest|newest|shortest_path|longest_path.",
     ),
 ):
-    """Find groups of duplicate files (same xxhash) and optionally trash extras."""
+    """Find groups of duplicate files (same SHA-256) and optionally trash extras."""
     rt: CuratorRuntime = ctx.obj
     console = _console(rt)
 
@@ -431,9 +434,11 @@ def group(
         # We don't have hash directly on the edge; resolve via files.
         f_from = rt.file_repo.get(e.from_curator_id)
         f_to = rt.file_repo.get(e.to_curator_id)
-        if not f_from or not f_to or not f_from.xxhash3_128:
+        if not f_from or not f_to or not f_from.sha256:
             continue
-        h = f_from.xxhash3_128
+        if f_from.sha256 != f_to.sha256:
+            continue  # one of them has changed since the edge was made
+        h = f_from.sha256
         groups.setdefault(h, set()).update([e.from_curator_id, e.to_curator_id])
 
     if not groups:
@@ -2582,7 +2587,7 @@ def _render_duplicate_report(
         f"\n[bold]Cleanup (duplicate file, {mode_label})[/] under [cyan]{report.root}[/]"
     )
 
-    # Group findings by dupset_id (the xxhash3_128).
+    # Group findings by dupset_id (the SHA-256).
     groups: dict[str, list] = {}
     keepers: dict[str, tuple[str, str]] = {}  # dupset_id -> (kept_path, kept_reason)
     for f in report.findings:
@@ -2666,7 +2671,7 @@ def cleanup_duplicates(
     match_kind: str = typer.Option(
         "exact", "--match-kind",
         help="How to match duplicates: 'exact' (default, bit-identical via "
-             "xxhash3_128) or 'fuzzy' (near-duplicates via MinHash-LSH on "
+             "SHA-256) or 'fuzzy' (near-duplicates via MinHash-LSH on "
              "fuzzy_hash; catches re-encoded media). Fuzzy mode has higher "
              "false-positive risk -- always review the plan output.",
     ),
@@ -2689,7 +2694,7 @@ def cleanup_duplicates(
     filesystem walk, no rehashing. Files must have been previously
     scanned + hashed via ``curator scan`` to appear here.
 
-    Default match mode is ``exact`` (bit-identical via xxhash3_128).
+    Default match mode is ``exact`` (bit-identical via SHA-256).
     Use ``--match-kind fuzzy`` to find near-duplicates via MinHash-LSH
     on fuzzy_hash (re-encoded JPEGs, re-compressed MP3s, re-OCR'd PDFs).
     Fuzzy mode has higher false-positive risk -- always review the plan

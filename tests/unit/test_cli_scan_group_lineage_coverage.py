@@ -235,13 +235,13 @@ class TestPickPrimary:
 
 
 def _setup_dup_group(repos):
-    """Create 3 files with same xxhash + 2 DUPLICATE edges."""
+    """Create 3 files with same SHA-256 + 2 DUPLICATE edges."""
     repos["sources"].insert(SourceConfig(
         source_id="local", source_type="local", display_name="Local",
     ))
-    a = _add_file(repos, "local", "/a.txt", xxhash3_128="hash_dup")
-    b = _add_file(repos, "local", "/b.txt", xxhash3_128="hash_dup")
-    c = _add_file(repos, "local", "/c.txt", xxhash3_128="hash_dup")
+    a = _add_file(repos, "local", "/a.txt", sha256="hash_dup")
+    b = _add_file(repos, "local", "/b.txt", sha256="hash_dup")
+    c = _add_file(repos, "local", "/c.txt", sha256="hash_dup")
     repos["lineage"].insert(LineageEdge(
         from_curator_id=a.curator_id, to_curator_id=b.curator_id,
         edge_kind=LineageKind.DUPLICATE, confidence=1.0, detected_by="test",
@@ -332,12 +332,12 @@ class TestGroup:
         self, runner, isolated_cli_db,
     ):
         """Line 448: edge with file_repo.get(...) returning None, or one of
-        the files missing xxhash3_128, is `continue`-skipped."""
+        the files missing sha256, is `continue`-skipped."""
         repos = isolated_cli_db
         repos["sources"].insert(SourceConfig(
             source_id="local", source_type="local", display_name="Local",
         ))
-        # Files exist but lack xxhash3_128 -> continue path
+        # Files exist but lack sha256 -> continue path
         a = _add_file(repos, "local", "/no_hash_a.txt")
         b = _add_file(repos, "local", "/no_hash_b.txt")
         repos["lineage"].insert(LineageEdge(
@@ -361,8 +361,8 @@ class TestGroup:
         repos["sources"].insert(SourceConfig(
             source_id="local", source_type="local", display_name="Local",
         ))
-        a = _add_file(repos, "local", "/live.txt", xxhash3_128="h")
-        b = _add_file(repos, "local", "/deleted.txt", xxhash3_128="h",
+        a = _add_file(repos, "local", "/live.txt", sha256="h")
+        b = _add_file(repos, "local", "/deleted.txt", sha256="h",
                       deleted_at=datetime(2026, 1, 1))
         repos["lineage"].insert(LineageEdge(
             from_curator_id=a.curator_id, to_curator_id=b.curator_id,

@@ -558,6 +558,7 @@ class ScanService:
         # Invalidate hashes if the file has actually changed; otherwise
         # the cached values are still correct.
         if changed:
+            existing.sha256 = None
             existing.xxhash3_128 = None
             existing.md5 = None
             existing.fuzzy_hash = None

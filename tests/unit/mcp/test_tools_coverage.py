@@ -280,9 +280,9 @@ def test_get_lineage_returns_none_for_missing_root_file(runtime, server):
 def test_find_duplicates_returns_empty_when_file_has_no_hash(
     runtime, server, monkeypatch,
 ):
-    # Line 740-741: file exists but has xxhash3_128=None → return [].
+    # The file exists but has never been hashed.
     fake_file = MagicMock()
-    fake_file.xxhash3_128 = None
+    fake_file.sha256 = None
     monkeypatch.setattr(
         runtime.file_repo, "get",
         lambda cid: fake_file,

@@ -44,7 +44,10 @@ class FileEntity(CuratorEntity):
     inode: int | None = Field(None, description="Inode number (local FS only)")
 
     # === Hashes (multi-stage; populated lazily) ===
-    xxhash3_128: str | None = Field(None, description="Primary fingerprint (xxhash3 128-bit, hex)")
+    sha256: str | None = Field(
+        None, description="SHA-256, hex. The only proof that two files are identical",
+    )
+    xxhash3_128: str | None = Field(None, description="Fast fingerprint (xxhash3 128-bit, hex)")
     md5: str | None = Field(None, description="Secondary fingerprint (MD5, hex)")
     fuzzy_hash: str | None = Field(
         None, description="ppdeep fuzzy hash, only for text-eligible files"
