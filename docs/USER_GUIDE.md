@@ -8,7 +8,7 @@
 
 ## What Curator is, in one paragraph
 
-Curator gives every file in your indexed directories a stable identity (a `curator_id` derived from content hash), tracks lineage edges between files (e.g., "this is a copy of that," "this was renamed from that"), records every destructive operation in an append-only audit log, and routes every delete through the OS Recycle Bin so nothing is lost permanently without explicit confirmation. It's not a backup tool, not a sync tool, not a search engine — it's an **intelligence layer over files** that other tools (LLMs via MCP, scripts via CLI, your eyes via GUI) can query.
+Curator gives every file in your indexed directories a stable identity (a `curator_id` derived from content hash), tracks lineage edges between files (e.g., "this is a copy of that," "this was renamed from that"), records every destructive operation in an append-only audit log, and never deletes: anything you remove is moved to a holding folder on the same drive and written in a ledger. It's not a backup tool, not a sync tool, not a search engine — it's an **intelligence layer over files** that other tools (LLMs via MCP, scripts via CLI, your eyes via GUI) can query.
 
 ## Before anything is read
 
@@ -19,6 +19,21 @@ curator --guard-dir "X:\path\to\guard" scan local "X:\folder"
 ```
 
 or set `CURATOR_GUARD_DIR`. Examples of both files are in `docs/guard/`. If either file is missing or has a mistake, Curator stops and reads nothing. Keep the folder outside any Git repository and outside OneDrive. `curator doctor` shows whether the guard is ready.
+
+Last, it needs to know **which folders are approved**. Nothing is approved until you list it:
+
+```powershell
+curator --roots-file "X:\path\to\list.txt" --hash-roots-file "X:\path\to\open.txt" scan local "X:\folder"
+```
+
+or set `CURATOR_ROOTS_FILE` and `CURATOR_HASH_ROOTS_FILE`. Each is a plain text file with one full path per line.
+
+| List | What it allows |
+|---|---|
+| `--roots-file` | Listing: names, sizes and dates |
+| `--hash-roots-file` | Opening as well, to fingerprint the content |
+
+A line can be a folder (and everything in it) or one exact file. Curator ignores a line, and `curator doctor` says which and why, if it is a whole drive, your home folder or a folder above it, a guarded place, missing, not a full path, or overlaps another line.
 
 ## When to reach for Curator
 

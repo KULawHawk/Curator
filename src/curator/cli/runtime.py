@@ -123,6 +123,8 @@ def build_runtime(
     verbosity: int = 0,
     guard_dir: str | Path | None = None,
     hash_pdf: bool = False,
+    roots_file: str | Path | None = None,
+    hash_roots_file: str | Path | None = None,
 ) -> CuratorRuntime:
     """Construct a fully-wired :class:`CuratorRuntime`.
 
@@ -136,12 +138,19 @@ def build_runtime(
         guard_dir: folder with the two private guard files. If None, the
                 CURATOR_GUARD_DIR environment variable. No other default.
         hash_pdf: allow PDFs to be opened in this run.
+        roots_file: list of folders and files that may be listed. If None,
+                CURATOR_ROOTS_FILE.
+        hash_roots_file: list of those that may also be opened. If None,
+                CURATOR_HASH_ROOTS_FILE.
     """
     if config is None:
         config = Config.load()
 
     _configure_logging(config, verbosity=verbosity)
-    guard.set_up(guard_dir, pdf_allowed=hash_pdf)
+    guard.set_up(
+        guard_dir, pdf_allowed=hash_pdf,
+        roots_file=roots_file, hash_roots_file=hash_roots_file,
+    )
 
     db_path = Path(db_path_override) if db_path_override else config.db_path
     db = CuratorDB(db_path)

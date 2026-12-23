@@ -27,6 +27,7 @@ import dataclasses
 import re
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterator
 
 import pluggy
@@ -306,7 +307,9 @@ def strip_ansi():
 # ---------------------------------------------------------------------------
 # The guard. Curator reads nothing until the hold is off and the private guard
 # files load, so every test gets a real, made-up pair that guards nothing it
-# uses. Tests of the hold or the guard replace these.
+# uses. Commands run in a test get pytest's own folder as the approved one;
+# code called directly may use any path, because many tests use made-up ones.
+# Tests of the hold, the guard or the approved folders replace these.
 # ---------------------------------------------------------------------------
 
 GUARD_HEADER = "# guard-format: 1\n# list-version: test\nrule_id\tkind\tvalue\tapplies_to\tnote\n"
@@ -319,6 +322,7 @@ def guard_folder(tmp_path_factory) -> Path:
     (folder / "guard_names.tsv").write_text(
         GUARD_HEADER + "t001\tsubstr\tzzquokkaguardzz\tany\tmade up\n", encoding="utf-8")
     (folder / "protected_folders.txt").write_text(f"{kept_away}\n", encoding="utf-8")
+    (folder / "approved.txt").write_text(f"{tmp_path_factory.getbasetemp()}\n", encoding="utf-8")
     return folder
 
 
@@ -328,8 +332,12 @@ def files_may_be_read(monkeypatch, guard_folder):
 
     monkeypatch.setattr("curator.build_policy.HOLD", False)
     monkeypatch.setenv(guard.ENV_VAR, str(guard_folder))
+    monkeypatch.setenv(guard.ROOTS_ENV, str(guard_folder / "approved.txt"))
+    monkeypatch.setenv(guard.HASH_ROOTS_ENV, str(guard_folder / "approved.txt"))
     monkeypatch.setattr(guard, "_current", guard._current)  # put back afterwards
     guard.set_up(pdf_allowed=True)
+    anywhere = SimpleNamespace(covers=lambda _path: True)
+    guard._current.roots = guard._current.hash_roots = anywhere
 
 
 # ---------------------------------------------------------------------------

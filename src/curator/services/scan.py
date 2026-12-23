@@ -138,7 +138,7 @@ class ScanService:
             A :class:`ScanReport` with full statistics.
         """
         # Before anything is written down: may this be scanned at all?
-        guard.current().refuse(root, is_dir=True)
+        guard.current().refuse(root)
 
         options = options or {}
         started = utcnow_naive()

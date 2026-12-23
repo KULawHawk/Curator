@@ -6,12 +6,12 @@ import sqlite3
 from types import SimpleNamespace
 
 import xxhash
+from tests.acceptance.conftest import sha
 
 from curator.models.lineage import LineageKind
 from curator.services.cleanup import CleanupService
 from curator.storage import CuratorDB
 from curator.storage.migrations import MIGRATIONS, apply_migrations
-from tests.acceptance.conftest import sha
 
 
 def scan(services, folder):
@@ -65,10 +65,12 @@ def test_an_older_index_claims_nothing_until_rescanned(tmp_path):
             "INSERT INTO files(curator_id, source_id, source_path, size, mtime, xxhash3_128,"
             " seen_at, last_scanned_at) VALUES (?, 'local', ?, 4, '2026-01-01 00:00:00', 'x',"
             " '2026-01-01 00:00:00', '2026-01-01 00:00:00')", (f"{n * 8}-0000-0000-0000-000000000000", n))
-    conn.commit(); conn.close()
+    conn.commit()
+    conn.close()
     from curator.storage.queries import FileQuery
     from curator.storage.repositories import FileRepository
-    db = CuratorDB(db_file); db.init()
+    db = CuratorDB(db_file)
+    db.init()
     files = FileRepository(db)
     assert files.count() == 2
     assert files.query(FileQuery(has_sha256=True)) == []
@@ -112,6 +114,7 @@ def test_a_hard_link_is_hashed_once(box, services, repos, local_source):
 
 def test_group_ignores_a_pair_that_has_changed(box, cli_db):
     from typer.testing import CliRunner
+
     from curator.cli.main import app
     from curator.cli.runtime import build_runtime
     for n in ("a.bin", "b.bin"):
@@ -128,6 +131,7 @@ def test_group_ignores_a_pair_that_has_changed(box, cli_db):
 
 def test_details_show_the_fingerprint(box, cli_db):
     from typer.testing import CliRunner
+
     from curator.cli.main import app
     f = box / "a.bin"; f.write_bytes(b"x")
     run = lambda *a: CliRunner().invoke(app, ["--db", str(cli_db), *a])

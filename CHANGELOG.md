@@ -35,6 +35,18 @@ versioning where reasonable.
 - PDFs are listed but not opened unless the run has `--hash-pdf`.
 - `docs/guard/` has examples with made-up names. The real files are in `.gitignore`.
 
+### Approved folders
+
+- Curator lists only what is in the file given by `--roots-file` (or `CURATOR_ROOTS_FILE`), and opens only what is in the one given by `--hash-roots-file` (or `CURATOR_HASH_ROOTS_FILE`). No list means nothing is approved. Lines are folders or exact files.
+- A line is ignored if it is a whole drive, the home folder or above it, guarded, missing, not a full path, or overlapping another line. `curator doctor` reports these by line number, never by path.
+- Moves and removals outside the approved folders are refused too.
+- `scan` shows how many files were left out and which rule did it, and now exits 1 if any file had an error. A scan root that is not approved exits 3 before its name is printed.
+
+### Fingerprints
+
+- Every hashed file now also gets a SHA-256, and only SHA-256 decides that two files are the same. xxhash and MD5 stay as quick hints. Database change `005_sha256` adds the column; files hashed by an older version are hashed again on the next scan.
+- Two drives can reuse the same file number. Curator now checks the drive as well before treating two names as one file.
+
 ### Off in this build
 
 - Google Drive, the MusicBrainz lookup and `curator-mcp` are off, as constants in `build_policy.py`. No setting turns them on.

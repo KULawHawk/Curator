@@ -77,13 +77,13 @@ def loaded(folder, monkeypatch):
 class TestNames:
     @pytest.mark.parametrize("path,is_dir,rule", DECISIONS)
     def test_decisions(self, path, is_dir, rule):  # GF-01, G-01, G-02
-        assert rules_only().blocks(path, is_dir) == rule
+        assert rules_only().guarded(path, is_dir) == rule
 
     @pytest.mark.parametrize("rule_id", [f"n00{i}" for i in range(1, 8)])
     def test_each_rule_is_needed(self, rule_id):  # G-10, GF-01 control
         text = "\n".join(ln for ln in EXAMPLE.split("\n") if not ln.startswith(rule_id))
         g = rules_only(text)
-        missed = [p for p, d, r in DECISIONS if r == rule_id and g.blocks(p, d) is None]
+        missed = [p for p, d, r in DECISIONS if r == rule_id and g.guarded(p, d) is None]
         assert missed
 
     def test_either_line_ending(self):
@@ -191,9 +191,13 @@ class TestProtectedFolders:
 # ------------------------------------------------------ nothing opens them
 
 _watching: list[set] = []
+_network: list[list] = []
 
 
 def _hook(event, args):
+    if _network and event.startswith("socket.") and event != "socket.__new__":
+        _network[-1].append(event)
+        raise OSError("no network in tests")
     if _watching and event in ("open", "os.listdir", "os.scandir") and args:
         if isinstance(args[0], (str, bytes, os.PathLike)):
             _watching[-1].add(os.path.normcase(os.path.realpath(os.fsdecode(args[0]))))
@@ -250,7 +254,7 @@ def entry_points(root: Path, tmp_path: Path):
     def move(f):
         mv = make_move(src_path=str(f), dst_path=str(tmp_path / "out" / f.name))
         make_service()._execute_one_same_source(mv, verify_hash=True, keep_source=True)
-        assert "guarded" in mv.error
+        assert "not allowed" in mv.error
 
     def classify(f):
         ent = FileEntity(source_id="local", source_path=str(f), size=1, mtime=NOW)
@@ -292,6 +296,39 @@ def test_no_entry_point_opens_a_guarded_file(name, tree, tmp_path, opened):  # G
     assert not (opened & bad)
 
 
+@pytest.fixture
+def no_network():
+    _network.append([])
+    yield _network[-1]
+    _network.pop()
+
+
+@pytest.mark.parametrize("name", ENTRY_POINTS)
+def test_no_entry_point_uses_the_network(name, tree, tmp_path, no_network):  # N-01
+    entry_points(tree, tmp_path)[name]()
+    assert no_network == []
+
+
+def test_online_features_do_not_connect(no_network):  # N-01, N-02
+    from curator.build_policy import FeatureOffError
+    from curator.plugins.core import gdrive_source
+    from curator.services.gdrive_auth import paths_for_alias, run_interactive_auth
+    from curator.services.musicbrainz import MusicBrainzClient
+    assert MusicBrainzClient().lookup_recording(artist="A", title="T") is None
+    with pytest.raises(FeatureOffError):
+        gdrive_source._build_drive_client({"client_secrets_path": "a", "credentials_path": "b"})
+    with pytest.raises(FeatureOffError):
+        run_interactive_auth(paths_for_alias("x"))
+    assert no_network == []
+
+
+def test_the_watch_on_the_network_is_not_blind(no_network):
+    import socket
+    with pytest.raises(OSError):
+        socket.create_connection(("127.0.0.1", 9))
+    assert no_network
+
+
 def test_the_watch_on_opens_is_not_blind(tree, opened):
     (tree / GUARDED[0]).read_bytes()
     assert opened
@@ -330,7 +367,7 @@ def test_folder_with_only_guarded_items_is_not_empty(tree):
 
 def test_removal_refuses_guarded_items(tree, door, tmp_path):
     for target in (tree / "xyzzy.jpg", tree):
-        with pytest.raises(RetireError, match="guarded"):
+        with pytest.raises(RetireError, match="not allowed|guarded"):
             door.retire(target, why="t", cost="t")
         assert target.exists()
 

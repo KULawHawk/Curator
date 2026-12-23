@@ -33,7 +33,8 @@ def _invoke(runner: CliRunner, db_path: Path, *args: str):
 
 class TestCliScan:
     def test_scan_nonexistent_path_errors(self, runner, cli_db):
-        result = _invoke(runner, cli_db, "scan", "local", "/nope/never/exists")
+        gone = str(cli_db.parent / "never" / "exists")
+        result = _invoke(runner, cli_db, "scan", "local", gone)
         assert result.exit_code != 0
         assert "Path does not exist" in result.stderr
 

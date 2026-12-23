@@ -158,7 +158,7 @@ class TestScan:
             app,
             ["--db", str(isolated_cli_db["db_path"]), "scan", "local", str(root)],
         )
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         combined = result.stdout + (result.stderr or "")
         assert "errors" in combined
         assert "2" in combined

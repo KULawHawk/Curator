@@ -172,6 +172,18 @@ def callback(
              "CURATOR_GUARD_DIR) no files are read.",
         file_okay=False,
     ),
+    roots_file: Optional[Path] = typer.Option(
+        None, "--roots-file",
+        help="List of approved folders and files, one per line. Nothing else "
+             "is listed. Or set CURATOR_ROOTS_FILE.",
+        dir_okay=False,
+    ),
+    hash_roots_file: Optional[Path] = typer.Option(
+        None, "--hash-roots-file",
+        help="Same, for what may also be opened and hashed. Or set "
+             "CURATOR_HASH_ROOTS_FILE.",
+        dir_okay=False,
+    ),
     hash_pdf: bool = typer.Option(
         False, "--hash-pdf",
         help="Allow PDFs to be opened in this run.",
@@ -195,6 +207,8 @@ def callback(
         verbosity=verbosity,
         guard_dir=guard_dir,
         hash_pdf=hash_pdf,
+        roots_file=roots_file,
+        hash_roots_file=hash_roots_file,
     )
     ctx.obj = runtime
 
@@ -355,6 +369,7 @@ def scan(
     """Scan a source root, hash files, detect lineage."""
     rt: CuratorRuntime = ctx.obj
 
+    guard.current().refuse(root)  # before its name is printed anywhere
     if not root.exists():
         raise _err_exit(rt, f"Path does not exist: {root}")
 
@@ -369,6 +384,7 @@ def scan(
         root=str(root),
         options=options,
     )
+    left_out = dict(guard.current().skipped)
 
     if rt.json_output:
         _emit_json(rt, {
@@ -387,7 +403,10 @@ def scan(
             "classifications_assigned": report.classifications_assigned,
             "lineage_edges_created": report.lineage_edges_created,
             "errors": report.errors,
+            "left_out": left_out,
         })
+        if report.errors:
+            raise typer.Exit(code=1)
         return
 
     table = Table(title=f"Scan complete in {report.duration_seconds:.2f}s", show_header=False)
@@ -402,9 +421,13 @@ def scan(
     table.add_row("bytes read",       f"{report.bytes_read:,}")
     table.add_row("classifications",  f"{report.classifications_assigned:,}")
     table.add_row("lineage edges",    f"{report.lineage_edges_created:,}")
+    for rule, count in sorted(left_out.items()):
+        table.add_row(f"left out ({rule})", f"{count:,}")
     if report.errors:
         table.add_row("[bold red]errors", f"[bold red]{report.errors}")
     console.print(table)
+    if report.errors:
+        raise typer.Exit(code=1)
 
 
 # ===========================================================================
@@ -2639,7 +2662,7 @@ def _render_duplicate_report(
     else:
         console.print(
             "\n[dim]This is a plan preview. Add [bold]--apply[/bold] to "
-            "send the duplicates to the Recycle Bin / Trash. The keeper "
+            "move the duplicates to the holding folder. The keeper "
             "in each set is left untouched.[/]"
         )
 

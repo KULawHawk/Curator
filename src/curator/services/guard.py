@@ -7,6 +7,10 @@ built-in list: if either file is missing or wrong, nothing is read.
 
 While ``build_policy.HOLD`` is on, nothing is read either way.
 
+The guard also keeps Curator inside the folders the owner approved
+(:mod:`curator.services.approved`): one list for what may be listed, one for
+what may also be opened.
+
 Messages carry a rule's id, never the name it matched.
 """
 
@@ -23,13 +27,18 @@ from pathlib import Path
 from typing import Iterator
 
 from curator import build_policy
+from curator.services.approved import Approved, canon, inside
 
 NAMES_FILE = "guard_names.tsv"
 FOLDERS_FILE = "protected_folders.txt"
 ENV_VAR = "CURATOR_GUARD_DIR"
+ROOTS_ENV = "CURATOR_ROOTS_FILE"
+HASH_ROOTS_ENV = "CURATOR_HASH_ROOTS_FILE"
 
 PROTECTED = "protected-folder"
 PDF = "pdf-needs-permission"
+NOT_APPROVED = "not in an approved folder"
+NAMES_ONLY = "approved for names only"
 
 _COLUMNS = ["rule_id", "kind", "value", "applies_to", "note"]
 _FORMAT_LINE = "# guard-format: 1"
@@ -44,7 +53,7 @@ class GuardedPathError(PermissionError):
     """One path is guarded. ``rule`` says why; the name is left out."""
 
     def __init__(self, rule: str) -> None:
-        super().__init__(f"guarded ({rule}); not opened")
+        super().__init__(f"not allowed ({rule})")
         self.rule = rule
 
 
@@ -137,14 +146,6 @@ def parse_rules(text: str) -> tuple[str, tuple[Rule, ...]]:
     return version, tuple(rules.values())
 
 
-def _canon(path: str | os.PathLike[str]) -> str:
-    return os.path.normcase(os.path.realpath(path))
-
-
-def _inside(path: str, folder: str) -> bool:
-    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
-
-
 @dataclass
 class Guard:
     rules: tuple[Rule, ...]
@@ -153,13 +154,24 @@ class Guard:
     version: str
     sha256: str
     pdf_allowed: bool = False
+    roots: Approved = Approved()
+    """What may be listed."""
+    hash_roots: Approved = Approved()
+    """What may also be opened."""
     skipped: Counter = field(default_factory=Counter)
     """How many paths each rule kept out, for the run's report."""
 
     # ---- loading ----
 
     @classmethod
-    def load(cls, folder: str | os.PathLike[str], *, pdf_allowed: bool = False) -> "Guard":
+    def load(
+        cls,
+        folder: str | os.PathLike[str],
+        *,
+        pdf_allowed: bool = False,
+        roots_file: str | os.PathLike[str] | None = None,
+        hash_roots_file: str | os.PathLike[str] | None = None,
+    ) -> "Guard":
         folder = Path(folder)
         _check_location(folder)
         raw = _read(folder / NAMES_FILE)
@@ -169,7 +181,17 @@ class Guard:
             raise GuardError(f"{NAMES_FILE} is not UTF-8") from e
         guard = cls(rules, (), version, hashlib.sha256(raw).hexdigest(), pdf_allowed)
         guard.protected = guard._parse_folders(_read(folder / FOLDERS_FILE))
+        guard.roots = guard._approved(roots_file)
+        guard.hash_roots = guard._approved(hash_roots_file)
         return guard
+
+    def _approved(self, listing: str | os.PathLike[str] | None) -> Approved:
+        if not listing:
+            return Approved()
+        try:
+            return Approved.parse(_read(Path(listing)).decode("utf-8"), self.guarded)
+        except UnicodeDecodeError as e:
+            raise GuardError("A list of approved folders is not UTF-8") from e
 
     def _parse_folders(self, raw: bytes) -> tuple[str, ...]:
         try:
@@ -192,7 +214,7 @@ class Guard:
                     raise GuardError(f"{FOLDERS_FILE} line {n}: this folder cannot be optional")
             elif not os.path.isdir(path):
                 raise GuardError(f"{FOLDERS_FILE} line {n}: not an existing folder")
-            out.append(_canon(path))
+            out.append(canon(path))
         if not out:
             raise GuardError(f"{FOLDERS_FILE}: no folders")
         return tuple(out)
@@ -203,6 +225,13 @@ class Guard:
         return next((r.rule_id for r in self.rules if r.matches(name, is_dir)), None)
 
     def blocks(self, path: str | os.PathLike[str], is_dir: bool | None = None) -> str | None:
+        """Why Curator may not even list ``path``, or None if it may."""
+        rule = self.guarded(path, is_dir)
+        if rule is None and not self.roots.covers(canon(path)):
+            return NOT_APPROVED
+        return rule
+
+    def guarded(self, path: str | os.PathLike[str], is_dir: bool | None = None) -> str | None:
         """The rule that guards ``path``, or None. Tests every part of it,
         both as written and with links resolved."""
         text = os.path.abspath(path)
@@ -215,12 +244,15 @@ class Guard:
                 rule = self.name_rule(part, is_dir or i < len(parts) - 1)
                 if rule:
                     return rule
-        canon = os.path.normcase(real)
-        return PROTECTED if any(_inside(canon, f) for f in self.protected) else None
+        place = os.path.normcase(real)
+        return PROTECTED if any(inside(place, f) for f in self.protected) else None
 
     def open_rule(self, path: str | os.PathLike[str]) -> str | None:
-        """Like :meth:`blocks`, plus: PDFs need this run's explicit permission."""
+        """Why ``path`` may not be opened. Stricter than :meth:`blocks`: the
+        owner must have approved reading, and PDFs need this run's permission."""
         rule = self.blocks(path, is_dir=False)
+        if rule is None and not self.hash_roots.covers(canon(path)):
+            return NAMES_ONLY
         if rule is None and not self.pdf_allowed and os.fspath(path).lower().endswith(".pdf"):
             return PDF
         return rule
@@ -262,7 +294,12 @@ class Guard:
         return out
 
     def files(self, root: Path, *, recursive: bool = True) -> Iterator[Path]:
-        """Every unguarded name that is not a folder, in or under ``root``."""
+        """Every allowed name that is not a folder, in or under ``root``.
+        ``root`` may also be one approved file."""
+        if root.is_file():
+            self.refuse(root)
+            yield root
+            return
         for folder, _dirs, names, _hidden in self.walk(root):
             for name in names:
                 yield Path(folder) / name
@@ -325,7 +362,13 @@ def _check_location(folder: Path) -> None:
 _current: Guard | GuardError = GuardError("The guard has not been set up.")
 
 
-def set_up(folder: str | os.PathLike[str] | None = None, *, pdf_allowed: bool = False) -> None:
+def set_up(
+    folder: str | os.PathLike[str] | None = None,
+    *,
+    pdf_allowed: bool = False,
+    roots_file: str | os.PathLike[str] | None = None,
+    hash_roots_file: str | os.PathLike[str] | None = None,
+) -> None:
     """Load the guard for this process. Called by ``build_runtime``.
 
     A failure is kept, not raised, so ``curator doctor`` can still report it;
@@ -336,7 +379,11 @@ def set_up(folder: str | os.PathLike[str] | None = None, *, pdf_allowed: bool = 
     try:
         if not folder:
             raise GuardError(f"No guard folder is set. Use --guard-dir or {ENV_VAR}.")
-        _current = Guard.load(folder, pdf_allowed=pdf_allowed)
+        _current = Guard.load(
+            folder, pdf_allowed=pdf_allowed,
+            roots_file=roots_file or os.environ.get(ROOTS_ENV),
+            hash_roots_file=hash_roots_file or os.environ.get(HASH_ROOTS_ENV),
+        )
     except GuardError as e:
         _current = e
 
@@ -351,11 +398,15 @@ def current() -> Guard:
 
 
 def status() -> str:
-    """One line for ``curator doctor``. Counts only, no paths."""
+    """For ``curator doctor``. Counts and line numbers only, no paths."""
     if isinstance(_current, GuardError):
         return f"not ready: {_current}"
     g = _current
     return (
         f"list {g.version}, {len(g.rules)} rules, {len(g.protected)} protected "
         f"folders, sha256 {g.sha256}"
+        + "".join(
+            f"\n  {label} {len(a)} approved" + "".join(f"\n    refused {r}" for r in a.refused)
+            for label, a in (("to list:  ", g.roots), ("to open:  ", g.hash_roots))
+        )
     )
