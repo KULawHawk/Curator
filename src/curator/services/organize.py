@@ -49,8 +49,8 @@ from curator.services.music import MusicService
 from curator.services.musicbrainz import MusicBrainzClient
 from curator.services.document import DocumentService
 from curator.services.photo import PhotoService
-from curator.services.scratch import move_file as _move_file
-from curator.services.scratch import rename_no_clobber, write_own_record
+from curator.services import guard
+from curator.services.scratch import move_file, rename_no_clobber, write_own_record
 from curator.services.safety import (
     SafetyConcern,
     SafetyLevel,
@@ -65,6 +65,12 @@ from curator.storage.repositories.file_repo import FileRepository
 # Manifest filename written into the stage_root after a stage operation.
 # The leading dot keeps it out of the way of the user's organized files.
 STAGE_MANIFEST_NAME = ".curator_stage_manifest.json"
+
+
+def _move_file(src: str | Path, dst: str | Path) -> None:
+    guard.current().refuse(src)
+    guard.current().refuse(dst, is_dir=False)
+    move_file(src, dst)
 
 
 @dataclass

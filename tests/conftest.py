@@ -304,6 +304,35 @@ def strip_ansi():
 
 
 # ---------------------------------------------------------------------------
+# The guard. Curator reads nothing until the hold is off and the private guard
+# files load, so every test gets a real, made-up pair that guards nothing it
+# uses. Tests of the hold or the guard replace these.
+# ---------------------------------------------------------------------------
+
+GUARD_HEADER = "# guard-format: 1\n# list-version: test\nrule_id\tkind\tvalue\tapplies_to\tnote\n"
+
+
+@pytest.fixture(scope="session")
+def guard_folder(tmp_path_factory) -> Path:
+    folder = tmp_path_factory.mktemp("guard")
+    kept_away = tmp_path_factory.mktemp("kept_away")
+    (folder / "guard_names.tsv").write_text(
+        GUARD_HEADER + "t001\tsubstr\tzzquokkaguardzz\tany\tmade up\n", encoding="utf-8")
+    (folder / "protected_folders.txt").write_text(f"{kept_away}\n", encoding="utf-8")
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def files_may_be_read(monkeypatch, guard_folder):
+    from curator.services import guard
+
+    monkeypatch.setattr("curator.build_policy.HOLD", False)
+    monkeypatch.setenv(guard.ENV_VAR, str(guard_folder))
+    monkeypatch.setattr(guard, "_current", guard._current)  # put back afterwards
+    guard.set_up(pdf_allowed=True)
+
+
+# ---------------------------------------------------------------------------
 # Opt-in switches for tests of features this build ships turned off, and for
 # tests that need the removal door to work. Ask for them by name, or with
 # ``pytestmark = pytest.mark.usefixtures(...)``; nothing here is automatic.

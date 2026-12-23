@@ -52,6 +52,7 @@ from xml.etree import ElementTree as ET
 from loguru import logger
 
 from curator.services.music import sanitize_path_component
+from curator.services import guard
 
 
 # ---------------------------------------------------------------------------
@@ -269,7 +270,7 @@ class DocumentService:
         p = Path(path)
         if not self.is_document_file(p):
             return None
-        if not p.exists():
+        if not p.exists() or guard.current().open_rule(p):
             return None
 
         meta = DocumentMetadata()

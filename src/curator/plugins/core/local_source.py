@@ -32,6 +32,7 @@ from curator.models.types import (
     SourcePluginInfo,
 )
 from curator.plugins.hookspecs import hookimpl
+from curator.services import guard
 from curator.services.retire import RetireError, RetireService
 from curator.services.scratch import NewFile, rename_no_clobber
 
@@ -169,7 +170,7 @@ class Plugin:
         root_path = Path(root)
         if not root_path.exists():
             return
-        for path in root_path.rglob("*"):
+        for path in guard.current().files(root_path):
             try:
                 if not path.is_file():
                     continue
@@ -204,6 +205,7 @@ class Plugin:
         if not self._owns(source_id):
             return None
         try:
+            guard.current().require(file_id)
             with open(file_id, "rb") as f:
                 f.seek(offset)
                 return f.read(length)
@@ -216,6 +218,7 @@ class Plugin:
             return None
         path = Path(file_id)
         try:
+            guard.current().refuse(path)
             return _stat_to_file_stat(file_id, path.stat())
         except OSError:
             return None
@@ -233,6 +236,8 @@ class Plugin:
             return None
         old_path = Path(file_id)
         new_path_obj = Path(new_path)
+        guard.current().refuse(old_path)
+        guard.current().refuse(new_path_obj)
         new_path_obj.parent.mkdir(parents=True, exist_ok=True)
         rename_no_clobber(old_path, new_path_obj)
         # Return updated FileInfo for the new location
@@ -265,6 +270,8 @@ class Plugin:
             return None
         old_path = Path(file_id)
         new_path = old_path.parent / new_name
+        guard.current().refuse(old_path)
+        guard.current().refuse(new_path)
         rename_no_clobber(old_path, new_path)
         stat = new_path.stat()
         return FileInfo(
@@ -319,6 +326,7 @@ class Plugin:
             return None
 
         parent_path = Path(parent_id)
+        guard.current().refuse(parent_path / name, is_dir=False)
         if not parent_path.exists():
             parent_path.mkdir(parents=True, exist_ok=True)
         elif not parent_path.is_dir():

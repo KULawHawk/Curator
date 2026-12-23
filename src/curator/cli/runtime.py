@@ -43,6 +43,7 @@ from curator.services import (
 from curator.services.forecast import ForecastService
 from curator.services.pii_scanner import PIIScanner
 from curator.services.metadata_stripper import MetadataStripper
+from curator.services import guard
 from curator.services.retire import RetireService
 from curator.services.tier import TierService
 from curator.storage import CuratorDB
@@ -120,6 +121,8 @@ def build_runtime(
     json_output: bool = False,
     no_color: bool = False,
     verbosity: int = 0,
+    guard_dir: str | Path | None = None,
+    hash_pdf: bool = False,
 ) -> CuratorRuntime:
     """Construct a fully-wired :class:`CuratorRuntime`.
 
@@ -130,11 +133,15 @@ def build_runtime(
         json_output: machine-readable command output mode.
         no_color: disable Rich color codes.
         verbosity: 0 = INFO, 1+ = DEBUG, -1 (quiet) = WARNING.
+        guard_dir: folder with the two private guard files. If None, the
+                CURATOR_GUARD_DIR environment variable. No other default.
+        hash_pdf: allow PDFs to be opened in this run.
     """
     if config is None:
         config = Config.load()
 
     _configure_logging(config, verbosity=verbosity)
+    guard.set_up(guard_dir, pdf_allowed=hash_pdf)
 
     db_path = Path(db_path_override) if db_path_override else config.db_path
     db = CuratorDB(db_path)

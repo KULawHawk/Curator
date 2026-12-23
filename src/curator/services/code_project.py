@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Iterable
 
 from loguru import logger
+from curator.services import guard
 
 
 # ---------------------------------------------------------------------------
@@ -218,6 +219,7 @@ class CodeProjectService:
         if not root_path.is_dir():
             return []
 
+        guard.current().refuse(root_path, is_dir=True)
         projects: list[CodeProject] = []
         # Walk manually so we can prune at project boundaries.
         # Stack is (path, depth) for diagnostics; depth is informational.
@@ -248,7 +250,7 @@ class CodeProjectService:
 
             # Not a project -- descend into subdirs.
             try:
-                children = list(current.iterdir())
+                children = guard.current().children(current)
             except OSError:
                 continue
             for child in children:
@@ -341,7 +343,7 @@ class CodeProjectService:
         while stack:
             current = stack.pop()
             try:
-                children = list(current.iterdir())
+                children = guard.current().children(current)
             except OSError:
                 continue
             for child in children:

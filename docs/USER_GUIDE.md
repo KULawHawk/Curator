@@ -10,6 +10,16 @@
 
 Curator gives every file in your indexed directories a stable identity (a `curator_id` derived from content hash), tracks lineage edges between files (e.g., "this is a copy of that," "this was renamed from that"), records every destructive operation in an append-only audit log, and routes every delete through the OS Recycle Bin so nothing is lost permanently without explicit confirmation. It's not a backup tool, not a sync tool, not a search engine — it's an **intelligence layer over files** that other tools (LLMs via MCP, scripts via CLI, your eyes via GUI) can query.
 
+## Before anything is read
+
+This build has a **hold** on: Curator will not list or open any file until a reviewed version turns it off. After that it also needs a **guard folder**, holding two private files that say what it must never open:
+
+```powershell
+curator --guard-dir "X:\path\to\guard" scan local "X:\folder"
+```
+
+or set `CURATOR_GUARD_DIR`. Examples of both files are in `docs/guard/`. If either file is missing or has a mistake, Curator stops and reads nothing. Keep the folder outside any Git repository and outside OneDrive. `curator doctor` shows whether the guard is ready.
+
 ## When to reach for Curator
 
 | Goal | Curator command |

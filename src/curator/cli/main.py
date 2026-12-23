@@ -52,6 +52,7 @@ import typer
 from loguru import logger
 from rich.console import Console
 from rich.table import Table
+from typer.core import TyperGroup
 
 from curator import __version__, build_policy
 from curator.cli.runtime import CuratorRuntime, build_runtime
@@ -72,6 +73,8 @@ from curator.services import (
     TrashVetoed,
 )
 from curator.services.cleanup import NO_PERMANENT_DELETE
+from curator.services import guard
+from curator.services.guard import GuardedPathError, GuardError
 from curator.services.retire import RetireError, require_identical
 from curator.storage.queries import FileQuery
 
@@ -80,9 +83,21 @@ from curator.storage.queries import FileQuery
 # App + sub-apps
 # ---------------------------------------------------------------------------
 
+class _GuardedGroup(TyperGroup):
+    """Turns a guard refusal in any command into one line and exit code 3."""
+
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except (GuardError, GuardedPathError) as e:
+            typer.echo(f"error: {e}", err=True)
+            raise typer.Exit(code=3) from e
+
+
 app = typer.Typer(
     name="curator",
     help="Curator: organize, dedupe, and reason about files across sources.",
+    cls=_GuardedGroup,
     no_args_is_help=True,
     add_completion=False,
 )
@@ -151,6 +166,16 @@ def callback(
         False, "--no-color",
         help="Disable color output.",
     ),
+    guard_dir: Optional[Path] = typer.Option(
+        None, "--guard-dir",
+        help="Folder holding the two private guard files. Without it (or "
+             "CURATOR_GUARD_DIR) no files are read.",
+        file_okay=False,
+    ),
+    hash_pdf: bool = typer.Option(
+        False, "--hash-pdf",
+        help="Allow PDFs to be opened in this run.",
+    ),
     version: Optional[bool] = typer.Option(
         None, "--version",
         callback=_version_callback,
@@ -168,6 +193,8 @@ def callback(
         json_output=json_output,
         no_color=no_color,
         verbosity=verbosity,
+        guard_dir=guard_dir,
+        hash_pdf=hash_pdf,
     )
     ctx.obj = runtime
 
@@ -1649,6 +1676,9 @@ def doctor(ctx: typer.Context):
         except ImportError:
             console.print("  ppdeep:    [yellow]missing[/] (fuzzy hashing disabled)")
 
+    if build_policy.HOLD:
+        console.print("  hold:      [yellow]in force[/] (no files are read)")
+    console.print(f"  guard:     {guard.status()}")
     retire = rt.cleanup.retire
     if retire.tool_path and retire.holding_root and retire.base:
         console.print(f"  removal:   [green]holding folder[/] {retire.holding_root}")

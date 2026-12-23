@@ -54,6 +54,7 @@ from typing import Iterable
 from loguru import logger
 
 from curator.models.file import FileEntity
+from curator.services import guard
 from curator.services.fuzzy_index import (
     FuzzyIndex,
     FuzzyIndexUnavailableError,
@@ -284,6 +285,7 @@ class CleanupService:
         "delete the leaves, then check if any branches became empty.")
         """
         root_p = Path(root)
+        guard.current().refuse(root_p, is_dir=True)
         report = CleanupReport(
             kind=CleanupKind.EMPTY_DIR,
             root=str(root_p),
@@ -303,7 +305,10 @@ class CleanupService:
         empty_dirs: set[str] = set()
 
         try:
-            for dirpath, dirnames, filenames in os.walk(root_p, topdown=False):
+            # Deepest folders first, so a parent of empty folders counts too.
+            for dirpath, dirnames, filenames, hidden in reversed(
+                list(guard.current().walk(root_p))
+            ):
                 p = Path(dirpath)
                 # Don't flag the root itself; cleanup never deletes the
                 # tree the user pointed us at.
@@ -319,7 +324,7 @@ class CleanupService:
                     if str((p / d).resolve()) not in empty_dirs
                 ]
 
-                if not meaningful_files and not meaningful_subdirs:
+                if not (meaningful_files or meaningful_subdirs or hidden):
                     empty_dirs.add(str(p.resolve()))
                     junk_present = [
                         f for f in filenames if f in SYSTEM_JUNK_NAMES
@@ -355,6 +360,7 @@ class CleanupService:
         (both have is_symlink True).
         """
         root_p = Path(root)
+        guard.current().refuse(root_p, is_dir=True)
         report = CleanupReport(
             kind=CleanupKind.BROKEN_SYMLINK,
             root=str(root_p),
@@ -366,9 +372,7 @@ class CleanupService:
             return report
 
         try:
-            for dirpath, dirnames, filenames in os.walk(
-                root_p, followlinks=False
-            ):
+            for dirpath, dirnames, filenames, _ in guard.current().walk(root_p):
                 p = Path(dirpath)
                 # Both files AND subdirs can be broken symlinks
                 # (a dir-symlink whose target was deleted).
@@ -419,6 +423,7 @@ class CleanupService:
         junk files (Thumbs.db, .DS_Store, desktop.ini, ~$*, *.tmp, etc.).
         """
         root_p = Path(root)
+        guard.current().refuse(root_p, is_dir=True)
         used_patterns = tuple(patterns) if patterns is not None else DEFAULT_JUNK_PATTERNS
         report = CleanupReport(
             kind=CleanupKind.JUNK_FILE,
@@ -431,7 +436,7 @@ class CleanupService:
             return report
 
         try:
-            for dirpath, _dirnames, filenames in os.walk(root_p):
+            for dirpath, _dirnames, filenames, _ in guard.current().walk(root_p):
                 p = Path(dirpath)
                 for name in filenames:
                     matched = next(

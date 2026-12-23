@@ -44,6 +44,7 @@ from typing import Any
 from loguru import logger
 
 from curator.services.music import sanitize_path_component
+from curator.services import guard
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +230,7 @@ class PhotoService:
         p = Path(path)
         if not self.is_photo_file(p):
             return None
-        if not p.exists():
+        if not p.exists() or guard.current().open_rule(p):
             return None
 
         meta = PhotoMetadata()

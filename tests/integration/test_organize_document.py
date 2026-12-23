@@ -72,14 +72,14 @@ def _make_docx(path: Path, *, created: str) -> None:
 class TestOrganizeDocumentCli:
     def test_help_mentions_document(self, runner, db_path):
         result = runner.invoke(
-            app, ["--db", str(db_path), "organize", "--help"],
+            app, ["--db", str(db_path), "--hash-pdf", "organize", "--help"],
         )
         assert "document" in result.stdout
 
     def test_unknown_type_lists_all_three(self, runner, db_path, tmp_path):
         result = runner.invoke(
             app,
-            ["--db", str(db_path), "organize", "local",
+            ["--db", str(db_path), "--hash-pdf", "organize", "local",
              "--type", "video", "--target", str(tmp_path / "lib")],
         )
         assert result.exit_code != 0
@@ -106,7 +106,7 @@ class TestOrganizeDocumentCli:
         target = tmp_path / "library"
         result = runner.invoke(
             app,
-            ["--json", "--db", str(db_path), "organize", "local",
+            ["--json", "--db", str(db_path), "--hash-pdf", "organize", "local",
              "--type", "document", "--target", str(target),
              "--root", str(media), "--show-files"],
         )
@@ -146,7 +146,7 @@ class TestOrganizeDocumentCli:
         target = tmp_path / "lib"
         result = runner.invoke(
             app,
-            ["--json", "--db", str(db_path), "organize", "local",
+            ["--json", "--db", str(db_path), "--hash-pdf", "organize", "local",
              "--type", "document", "--target", str(target),
              "--apply", "--root", str(media)],
         )
@@ -181,7 +181,7 @@ class TestOrganizeDocumentCli:
         target = tmp_path / "lib"
         result = runner.invoke(
             app,
-            ["--json", "--db", str(db_path), "organize", "local",
+            ["--json", "--db", str(db_path), "--hash-pdf", "organize", "local",
              "--type", "document", "--target", str(target),
              "--root", str(media), "--show-files"],
         )

@@ -42,6 +42,7 @@ from curator.storage.repositories.hash_cache_repo import (
     CachedHash,
     HashCacheRepository,
 )
+from curator.services import guard
 
 
 PREFIX_BYTES = 4096
@@ -130,11 +131,17 @@ class HashPipeline:
         Modifies entities in-place AND returns the same list. Stats
         come back as the second tuple element.
         """
+        rules = guard.current()
         stats = HashPipelineStats(files_seen=len(files))
 
-        # Stage 1: group by size.
+        # Stage 1: group by size. Guarded files and PDFs without permission
+        # are never opened, so they keep their name and size but get no hash.
         by_size: dict[int, list[FileEntity]] = defaultdict(list)
         for f in files:
+            rule = rules.open_rule(f.source_path)
+            if rule:
+                rules.skipped[rule] += 1
+                continue
             by_size[f.size].append(f)
 
         for size, group in by_size.items():

@@ -23,3 +23,12 @@ def require_network(feature: str) -> None:
     """Raise :class:`FeatureOffError` unless network features are built in."""
     if not NETWORK_FEATURES:
         raise FeatureOffError(OFF_MESSAGE.format(feature=feature))
+
+
+HOLD: bool = True
+"""While on, Curator does not list, open, hash or index any file, anywhere.
+
+Turning it off is a new reviewed version, made only after the owner says so.
+"""
+
+HOLD_MESSAGE = "Hold in force: this build does not read any files. Nothing was read."

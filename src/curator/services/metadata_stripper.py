@@ -53,6 +53,7 @@ from curator._compat.datetime import utcnow_naive
 from enum import Enum
 from pathlib import Path
 
+from curator.services import guard
 from curator.services.scratch import NewFile
 
 
@@ -201,6 +202,13 @@ class MetadataStripper:
                 error=f"Not a file: {src_p}",
             )
 
+        rules = guard.current()
+        rule = rules.open_rule(src_p) or rules.blocks(dst_p, is_dir=False)
+        if rule:
+            return StripResult(
+                source="(guarded)", destination=None,
+                outcome=StripOutcome.SKIPPED, error=f"guarded ({rule}); not opened",
+            )
         ext = src_p.suffix.lower()
         if ext in _IMAGE_EXTS:
             strip = self._strip_image
@@ -266,7 +274,7 @@ class MetadataStripper:
 
         dst_root_p.mkdir(parents=True, exist_ok=True)
 
-        iterator = src_root_p.rglob("*") if recursive else src_root_p.glob("*")
+        iterator = guard.current().files(src_root_p, recursive=recursive)
         for src in iterator:
             if not src.is_file():
                 continue

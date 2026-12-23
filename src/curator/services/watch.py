@@ -34,6 +34,7 @@ from typing import Iterator
 from loguru import logger
 
 from curator.storage.repositories.source_repo import SourceRepository
+from curator.services import guard
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +240,11 @@ class WatchService:
                 "pip install 'curator[beta]'  (or just: pip install watchfiles)"
             ) from e
 
-        roots = self._resolve_roots(source_ids)
+        rules = guard.current()
+        roots = {
+            p: sid for p, sid in self._resolve_roots(source_ids).items()
+            if not rules.blocks(p, is_dir=True)
+        }
         if not roots:
             raise NoLocalSourcesError(
                 "No enabled local sources to watch. Add one with "
@@ -275,6 +280,10 @@ class WatchService:
                     if kind is None:
                         continue
                     abs_path = Path(raw_path).resolve()
+                    rule = rules.blocks(raw_path) or rules.blocks(abs_path)
+                    if rule:
+                        rules.skipped[rule] += 1
+                        continue
                     source_id = self._resolve_source_id(abs_path)
                     if source_id is None:
                         # File outside any watched root — shouldn't

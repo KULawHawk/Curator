@@ -45,6 +45,7 @@ from curator.storage.repositories.audit_repo import AuditRepository
 from curator.storage.repositories.bundle_repo import BundleRepository
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.trash_repo import TrashRepository
+from curator.services import guard
 from curator.services.retire import RetireError, RetireService
 from curator.services.scratch import rename_no_clobber
 
@@ -381,5 +382,6 @@ class TrashService:
             raise RestoreImpossibleError(
                 f"OS trash location {os_location} doesn't exist on disk"
             )
+        guard.current().refuse(target_path, is_dir=False)
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
         rename_no_clobber(os_location, target_path)

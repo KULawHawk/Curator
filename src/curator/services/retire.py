@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from curator.services import guard
+
 if TYPE_CHECKING:
     from curator.config import Config
 
@@ -46,6 +48,8 @@ def require_identical(kept: str | os.PathLike[str], extra: str | os.PathLike[str
         raise RetireError(f"The copy to keep is missing: {kept}")
     if not extra.is_file():
         raise RetireError(f"{extra} is missing or is not a file.")
+    guard.current().require(kept)
+    guard.current().require(extra)
     if os.path.samefile(kept, extra):
         raise RetireError(f"{extra} and {kept} are the same file, not two copies.")
     if sha256_of(kept) != sha256_of(extra):
@@ -94,6 +98,10 @@ class RetireService:
         if not os.path.lexists(target):
             raise RetireError(f"{target} does not exist.")
         self._check_places(target, Path(os.path.abspath(self.holding_root)))
+        try:
+            guard.current().require_all(target)  # the tool reads what it moves
+        except guard.GuardedPathError as e:
+            raise RetireError(f"Not removed: {e}") from e
         try:
             actual = sha256_of(self.tool_path)
         except OSError as e:

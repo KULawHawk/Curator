@@ -86,6 +86,7 @@ from loguru import logger
 from curator.models.audit import AuditEntry
 from curator.models.file import FileEntity
 from curator.models.migration import MigrationJob, MigrationProgress
+from curator.services import guard
 from curator.services.migration_retry import retry_transient_errors
 from curator.services.retire import RetireError, RetireService, sha256_of
 from curator.services.safety import SafetyLevel, SafetyService
@@ -1062,6 +1063,8 @@ class MigrationService:
         COPIED, HASH_MISMATCH (nothing left at ``dst_p``) or SKIPPED_COLLISION
         (a file appeared at ``dst_p``; it was not touched).
         """
+        guard.current().require(src_p)
+        guard.current().refuse(dst_p, is_dir=False)
         if verify_hash and not src_xxhash:
             src_xxhash = _xxhash3_128_of_file(src_p)
         dst_xxhash: str | None = None

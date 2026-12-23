@@ -27,6 +27,14 @@ versioning where reasonable.
 - Organize, revert, restore, clean export and audit export refuse a name that is taken. Organize no longer moves between drives; use `curator migrate`.
 - An unreadable staging list is kept under a new name. It used to be written over.
 
+### Guard and hold
+
+- `build_policy.HOLD` is on: this build does not list, open, hash or index any file. Turning it off is a new reviewed version, not a setting.
+- `services/guard.py` reads two private files, `guard_names.tsv` and `protected_folders.txt`, from the folder given by `--guard-dir` or `CURATOR_GUARD_DIR`. There is no default and no built-in list. If either file is missing or wrong, nothing is read and the command exits 3.
+- Scanning, watching, hashing, file typing, cleanup, moves, organize, metadata stripping, the personal-data scan and the photo, document and music readers all ask the guard first. Guarded files are left out of the index, and messages give the rule id, never the name.
+- PDFs are listed but not opened unless the run has `--hash-pdf`.
+- `docs/guard/` has examples with made-up names. The real files are in `.gitignore`.
+
 ### Off in this build
 
 - Google Drive, the MusicBrainz lookup and `curator-mcp` are off, as constants in `build_policy.py`. No setting turns them on.

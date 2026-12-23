@@ -50,6 +50,7 @@ from curator.services.lineage import LineageService
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.job_repo import ScanJobRepository
 from curator.storage.repositories.source_repo import SourceRepository
+from curator.services import guard
 
 
 @dataclass
@@ -136,6 +137,9 @@ class ScanService:
         Returns:
             A :class:`ScanReport` with full statistics.
         """
+        # Before anything is written down: may this be scanned at all?
+        guard.current().refuse(root, is_dir=True)
+
         options = options or {}
         started = utcnow_naive()
 
@@ -224,6 +228,7 @@ class ScanService:
             A :class:`ScanReport` with the same shape as :meth:`scan`,
             plus ``files_deleted`` reflecting paths that vanished.
         """
+        guard.current()
         options = options or {}
         started = utcnow_naive()
 
@@ -289,6 +294,7 @@ class ScanService:
         entities_to_process: list[FileEntity] = []
         seen: set[str] = set()
 
+        rules = guard.current()
         for raw_path in paths:
             if raw_path in seen:
                 continue  # caller may have duplicates; dedup defensively
@@ -299,6 +305,11 @@ class ScanService:
             except (TypeError, ValueError):
                 report.errors += 1
                 report.error_paths.append(str(raw_path))
+                continue
+
+            rule = rules.blocks(p)
+            if rule:
+                rules.skipped[rule] += 1
                 continue
 
             if not p.exists():
