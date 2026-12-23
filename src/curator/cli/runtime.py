@@ -44,6 +44,7 @@ from curator.services.forecast import ForecastService
 from curator.services.pii_scanner import PIIScanner
 from curator.services.metadata_stripper import MetadataStripper
 from curator.services import guard
+from curator.services.override import OverrideService
 from curator.services.retire import RetireService
 from curator.services.tier import TierService
 from curator.storage import CuratorDB
@@ -102,6 +103,7 @@ class CuratorRuntime:
     photo: PhotoService
     document: DocumentService
     cleanup: CleanupService
+    override: OverrideService
     migration: MigrationService
     forecast: ForecastService
     pii_scanner: PIIScanner
@@ -240,6 +242,7 @@ def build_runtime(
     cleanup = CleanupService(
         safety, audit=audit_repo, file_repo=file_repo, retire=retire,
     )
+    override = OverrideService(cleanup, retire, config.get("override") or {})
     # v1.1.0a1: Migration tool (Tracer Phase 1).
     # v1.1.0a2: Phase 2 Session A -- pass migration_job_repo for create_job/run_job.
     # v1.1.0a3: Phase 2 Session B -- pass pm for cross-source via curator_source_write hook.
@@ -287,6 +290,7 @@ def build_runtime(
         photo=photo,
         document=document,
         cleanup=cleanup,
+        override=override,
         migration=migration,
         forecast=forecast,
         pii_scanner=pii_scanner,

@@ -33,6 +33,9 @@ dependencies = [
     "platformdirs>=4.0",
     "tomli-w>=1.0",  # tomli is stdlib (tomllib) for 3.11+; only need writer
 
+    # Chicago time on the approval card; Windows has no time zone data
+    "tzdata; sys_platform == 'win32'",
+
     # Hashing
     "xxhash>=3.4",
     # ppdeep is vendored under curator/_vendored/ — no pip dep

@@ -42,6 +42,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "base": None,
         "who": "curator",
     },
+    "override": {
+        # The approval card for one batch of duplicates (services/override.py).
+        # Until these are set, no card is ever offered.
+        "batches": None,     # folder for batch files and the second agent's reviews
+        "approver": None,    # the owner's name, exactly as it will be typed
+        "floor_gb": None,    # offer only when free space is below this
+        "never": None,       # folders that are never offered; [] if there are none
+        "rebuildable": [],   # folders whose files need no second copy elsewhere
+    },
     "trash": {
         "restore_metadata": True,
         # ``None`` = never auto-purge from Curator's trash registry.

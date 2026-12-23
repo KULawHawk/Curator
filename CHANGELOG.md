@@ -45,6 +45,14 @@ versioning where reasonable.
 
 - The first Windows run found that `\\?\C:\a` and `C:\a` were treated as different places. Python uses the long form if it was typed, and also when a folder appears while a path is being resolved. With several workers, that could refuse files in approved folders at random. It also meant a protected folder, a system folder or the holding folder could go unrecognized when written that way. All path checks now treat both forms as one. A network path is refused as an approved folder.
 
+### Approval card for one batch
+
+- `cleanup duplicates --blocked-job "name"` writes a batch of exact duplicates when free space is below the owner's floor. Above the floor it says nothing. `--batch ID` shows the card after a second agent has written a PASS; Curator never writes one.
+- Only the owner's typed name approves, for that batch only. Files are read fresh three times: for the batch, for the card, and just before each move. Any that changed stay where they are.
+- Approved files go to the holding folder. The ledger line holds the batch, the typed name, the Chicago time, both SHA-256 values and the second agent's PASS. Nothing is purged.
+- Never offered: files or masters off C:, in OneDrive, in the holding folder, guarded, or in a folder on the `never` list; system files; and files with no second copy on another disk, unless their folder is listed as rebuildable.
+- `[override]` in `curator.toml` must be filled in first.
+
 ### Fingerprints
 
 - Every hashed file now also gets a SHA-256, and only SHA-256 decides that two files are the same. xxhash and MD5 stay as quick hints. Database change `005_sha256` adds the column; files hashed by an older version are hashed again on the next scan.

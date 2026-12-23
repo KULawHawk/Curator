@@ -929,12 +929,15 @@ class CleanupService:
                 raise RetireError(f"{target} is no longer empty.")
         elif finding.kind == CleanupKind.DUPLICATE_FILE:
             kept = finding.details.get("kept_path") or ""
-            require_identical(kept, target)
+            digest = require_identical(kept, target)
+            if finding.details.get("sha256", digest) != digest:
+                raise RetireError(f"{target} changed after it was approved.")
         elif finding.kind not in (CleanupKind.BROKEN_SYMLINK, CleanupKind.JUNK_FILE):
             raise ValueError(f"unknown CleanupKind: {finding.kind}")
         self.retire.retire(
             target,
-            why=f"cleanup {finding.kind.value}" + (f", same as {kept}" if kept else ""),
+            why=finding.details.get("why")
+            or f"cleanup {finding.kind.value}" + (f", same as {kept}" if kept else ""),
             cost=_COST_NOTES[finding.kind],
         )
 

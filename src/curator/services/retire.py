@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -42,8 +43,9 @@ def sha256_of(path: str | os.PathLike[str]) -> str:
     return h.hexdigest()
 
 
-def require_identical(kept: str | os.PathLike[str], extra: str | os.PathLike[str]) -> None:
-    """Raise unless ``extra`` is a spare copy of ``kept``, read fresh from disk."""
+def require_identical(kept: str | os.PathLike[str], extra: str | os.PathLike[str]) -> str:
+    """The SHA-256 both files have. Raises unless ``extra`` is a spare copy of
+    ``kept``, read fresh from disk."""
     kept, extra = Path(kept), Path(extra)
     if not kept.is_file():
         raise RetireError(f"The copy to keep is missing: {kept}")
@@ -53,8 +55,10 @@ def require_identical(kept: str | os.PathLike[str], extra: str | os.PathLike[str
     guard.current().require(extra)
     if os.path.samefile(kept, extra):
         raise RetireError(f"{extra} and {kept} are the same file, not two copies.")
-    if sha256_of(kept) != sha256_of(extra):
+    digest = sha256_of(kept)
+    if digest != sha256_of(extra):
         raise RetireError(f"{extra} and {kept} are no longer identical.")
+    return digest
 
 
 def _device(path: Path) -> object:
@@ -111,6 +115,7 @@ class RetireService:
             raise RetireError(
                 "safe_retire does not match its approved SHA-256. Nothing was removed."
             )
+        why, cost = (re.sub(r"[\r\n|]+", " ", s) for s in (why, cost))  # one ledger line
         run = subprocess.run(  # no timeout: stopping it mid-move would be worse
             [
                 sys.executable, "-I", "-B", str(self.tool_path), str(target),

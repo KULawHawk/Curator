@@ -75,6 +75,7 @@ from curator.services import (
 from curator.services.cleanup import NO_PERMANENT_DELETE
 from curator.services import guard, problems
 from curator.services.guard import GuardedPathError, GuardError
+from curator.services.override import FREES_NOTHING, OverrideError
 from curator.services.retire import RetireError, require_identical
 from curator.storage.queries import FileQuery
 
@@ -2721,6 +2722,15 @@ def cleanup_duplicates(
         help="Move the duplicates to holding (keepers untouched). "
              "Default is plan-only.",
     ),
+    blocked_job: Optional[str] = typer.Option(
+        None, "--blocked-job",
+        help="Name a job that has no room. If free space is below your "
+             "floor, this writes a batch for a second agent to review.",
+    ),
+    batch: Optional[str] = typer.Option(
+        None, "--batch",
+        help="Show the approval card for a reviewed batch.",
+    ),
     no_trash: bool = typer.Option(False, "--no-trash", hidden=True),
 ):
     """Find duplicate files in the index and propose removing all but one.
@@ -2745,19 +2755,52 @@ def cleanup_duplicates(
     target.
     """
     rt: CuratorRuntime = ctx.obj
-    _run_cleanup(
-        rt,
-        report_factory=lambda: rt.cleanup.find_duplicates(
+    if batch is not None and (apply or blocked_job is not None or rt.json_output):
+        raise _err_exit(rt, "--batch shows a card for a person and goes alone.", code=2)
+    if blocked_job is not None and (apply or match_kind != "exact"):
+        raise _err_exit(rt, "--blocked-job works with exact matches and without --apply.", code=2)
+    if batch is not None:
+        _show_card(rt, batch)
+        return
+    found: list[CleanupReport] = []
+
+    def find() -> CleanupReport:
+        found.append(rt.cleanup.find_duplicates(
             source_id=source,
             root_prefix=root,
             keep_strategy=keep_strategy,
             keep_under=keep_under,
             match_kind=match_kind,
             similarity_threshold=similarity_threshold,
-        ),
-        apply_flag=apply,
-        no_trash=no_trash,
-    )
+        ))
+        return found[0]
+    _run_cleanup(rt, report_factory=find, apply_flag=apply, no_trash=no_trash)
+    if blocked_job is not None:
+        try:
+            made = rt.override.propose(found[0], blocked_job)
+        except OverrideError as e:
+            raise _err_exit(rt, str(e)) from e
+        if made is not None:
+            typer.echo(
+                f"Batch {made.id}: {len(made.items)} files, for the blocked job "
+                f"{made.blocked_job!r}. It needs a second agent's review.\n{FREES_NOTHING}",
+                err=rt.json_output,
+            )
+
+
+def _show_card(rt: CuratorRuntime, batch_id: str) -> None:
+    try:
+        card = rt.override.card(batch_id)
+        typer.echo(card.text)
+        try:
+            typed = input("Your name: ")
+        except EOFError:
+            typed = None
+        result = rt.override.approve(card, typed)
+    except OverrideError as e:
+        raise _err_exit(rt, str(e)) from e
+    _render_cleanup_apply(rt, result)
+    typer.echo(FREES_NOTHING)
 
 
 # ===========================================================================

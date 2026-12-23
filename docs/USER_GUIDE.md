@@ -44,6 +44,25 @@ A line can be a folder (and everything in it) or one exact file. Curator ignores
 | 2 | usage message | The command was typed wrong, or is off in this build |
 | 3 | `error:` | The guard, the hold or the approved folders refused it |
 
+## When space runs out
+
+Files in the holding folder wait 72 hours. For one batch of exact duplicates you can approve a shorter wait. Fill this in first:
+
+```toml
+[override]
+batches = "X:\\path\\to\\batches"   # batch files and reviews
+approver = "Your Name"            # exactly as you will type it
+floor_gb = 20                     # offered only below this much free space
+never = ["X:\\folder"]            # never offered; [] if there are none
+rebuildable = []                  # folders that need no second copy elsewhere
+```
+
+1. `curator cleanup duplicates --blocked-job "name of the job"` writes a batch.
+2. A different agent checks it and writes `<batch>.review.json` beside it: `{"batch_sha256": "...", "verdict": "PASS", "who": "...", "time": "2026-01-31T12:00:00-06:00"}`.
+3. `curator cleanup duplicates --batch <batch>` shows the card with every file. Type your name to approve that batch.
+
+The files move to the holding folder. That frees no space until they are purged, which Curator does not do.
+
 ## When to reach for Curator
 
 | Goal | Curator command |

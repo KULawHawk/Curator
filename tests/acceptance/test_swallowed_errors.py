@@ -35,6 +35,8 @@ ACCEPTED: dict[str, tuple[int, str]] = {
         (1, "not a full id, so it is looked up as the start of one"),
     "cli/main._resolve_file: (ValueError, AttributeError)":
         (1, "not an id, so it is looked up as a path"),
+    "cli/main._show_card: EOFError":
+        (1, "no answer; the batch is not approved"),
     "cli/main.doctor: ImportError":
         (2, "doctor prints that the package is missing"),
     "cli/main.group: (TrashError, RetireError, OSError)":
@@ -171,6 +173,12 @@ ACCEPTED: dict[str, tuple[int, str]] = {
         (2, TAGS),
     "services/photo._read_exif: ImportError":
         (1, MISSING),
+    "services/override._offerable: (RetireError, OSError)":
+        (1, "the file is not offered, so nothing happens to it"),
+    "services/override._read_review: (ValueError, TypeError)":
+        (1, "an unclear time is refused a few lines below"),
+    "services/override._replaceable: (RetireError, OSError)":
+        (1, "not counted as a second copy, so the file is not offered"),
     "services/pii_scanner._parse_jwt: (OSError, ValueError, OverflowError)":
         (1, "only the token's expiry date is unreadable"),
     "services/pii_scanner._parse_jwt: (ValueError, TypeError, binascii.Error, json.JSONDecodeError)":
