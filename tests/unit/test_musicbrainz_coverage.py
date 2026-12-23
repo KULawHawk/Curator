@@ -33,6 +33,8 @@ from curator.services.musicbrainz import (
     _musicbrainzngs_available,
 )
 
+pytestmark = pytest.mark.usefixtures("network_on")
+
 
 def _make_fake_mb_module(search_response):
     """Build a fake musicbrainzngs module returning a canned response."""

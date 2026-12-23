@@ -170,7 +170,7 @@ class TestCleanupEmptyDirs:
         )
         monkeypatch.setattr(
             CleanupService, "apply",
-            lambda self, r, *, use_trash: _apply_report(
+            lambda self, r: _apply_report(
                 kind=CleanupKind.EMPTY_DIR, deleted=1,
             ),
         )
@@ -213,7 +213,7 @@ class TestCleanupEmptyDirs:
         )
         monkeypatch.setattr(
             CleanupService, "apply",
-            lambda self, r, *, use_trash: _apply_report(
+            lambda self, r: _apply_report(
                 kind=CleanupKind.EMPTY_DIR, deleted=1,
             ),
         )
@@ -291,34 +291,6 @@ class TestCleanupJunk:
         assert "junk file" in combined.lower()
         assert "Thumbs.db" in combined
 
-    def test_apply_with_no_trash_passes_use_trash_false(
-        self, runner, isolated_cli_db, monkeypatch,
-    ):
-        from curator.services.cleanup import CleanupService
-        captured = {}
-
-        def _stub_apply(self, r, *, use_trash):
-            captured["use_trash"] = use_trash
-            return _apply_report(deleted=1)
-
-        monkeypatch.setattr(
-            CleanupService, "find_junk_files",
-            lambda self, root: _build_report(
-                CleanupKind.JUNK_FILE,
-                findings=[CleanupFinding(path="/j", kind=CleanupKind.JUNK_FILE)],
-            ),
-        )
-        monkeypatch.setattr(CleanupService, "apply", _stub_apply)
-        result = runner.invoke(
-            app,
-            ["--db", str(isolated_cli_db["db_path"]), "cleanup",
-             "junk", str(isolated_cli_db["tmp_path"]),
-             "--apply", "--no-trash"],
-        )
-        assert result.exit_code == 0
-        assert captured["use_trash"] is False
-
-
 # ---------------------------------------------------------------------------
 # _render_cleanup_report — cap at 20 + errors
 # ---------------------------------------------------------------------------
@@ -393,7 +365,7 @@ class TestRenderCleanupApplyDetails:
         )
         monkeypatch.setattr(
             CleanupService, "apply",
-            lambda self, r, *, use_trash: _apply_report(
+            lambda self, r: _apply_report(
                 deleted=1, skipped=2, failed=1, with_errors=True,
             ),
         )
@@ -402,7 +374,7 @@ class TestRenderCleanupApplyDetails:
             ["--db", str(isolated_cli_db["db_path"]), "cleanup",
              "junk", str(isolated_cli_db["tmp_path"]), "--apply"],
         )
-        assert result.exit_code == 0
+        assert result.exit_code == 1  # something was left undone
         combined = result.stdout + (result.stderr or "")
         assert "skipped=2" in combined
         assert "failed=1" in combined
@@ -563,7 +535,7 @@ class TestCleanupDuplicates:
         monkeypatch.setattr(CleanupService, "find_duplicates", _stub)
         monkeypatch.setattr(
             CleanupService, "apply",
-            lambda self, r, *, use_trash: _apply_report(
+            lambda self, r: _apply_report(
                 kind=CleanupKind.DUPLICATE_FILE, deleted=2,
             ),
         )
@@ -573,7 +545,7 @@ class TestCleanupDuplicates:
              "--source", "local", "--root", "/sub",
              "--keep-strategy", "newest", "--keep-under", "/keep",
              "--similarity-threshold", "0.9",
-             "--apply", "--no-trash"],
+             "--apply"],
         )
         assert result.exit_code == 0
         assert captured.get("source_id") == "local"

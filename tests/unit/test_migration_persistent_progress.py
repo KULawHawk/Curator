@@ -29,10 +29,8 @@ dividends per Lesson #87).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -45,7 +43,6 @@ from tests.unit.test_migration_plan_apply import (
     make_service,
 )
 from tests.unit.test_migration_cross_source import (
-    StubMigrationHooks,
     StubMigrationPluginManager,
 )
 
@@ -204,61 +201,6 @@ class TestResolveCollisionForProgress:
         modes = [e["details"]["mode"] for e in audit.entries]
         assert "fail" in modes
 
-    def test_overwrite_with_backup_success(self, tmp_path):
-        # Lines 2061-2079: mode=overwrite-with-backup, rename succeeds
-        # → (False, MOVED_OVERWROTE_WITH_BACKUP, None, None) + audit.
-        audit = StubAuditRepository()
-        svc = make_service(audit=audit)
-        svc.set_on_conflict_mode("overwrite-with-backup")
-        dst_p = tmp_path / "x.txt"
-        dst_p.write_bytes(b"existing")  # backup rename has a real target
-        progress = make_progress(dst_path=str(dst_p))
-
-        sc, outcome, new_dst, err = svc._resolve_collision_for_progress(
-            progress, dst_p,
-        )
-        assert sc is False
-        assert outcome == MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP
-        assert new_dst is None
-        assert err is None
-        # dst_p was renamed to backup_path; original gone
-        assert not dst_p.exists()
-        # Audit emitted
-        modes = [e["details"]["mode"] for e in audit.entries]
-        assert "overwrite-with-backup" in modes
-
-    def test_overwrite_with_backup_oserror_returns_error_and_audits(
-        self, tmp_path, monkeypatch,
-    ):
-        # Lines 2065-2074: dst_p.rename raises OSError → (True, None, None, err)
-        # + audit "overwrite-with-backup-failed".
-        audit = StubAuditRepository()
-        svc = make_service(audit=audit)
-        svc.set_on_conflict_mode("overwrite-with-backup")
-        dst_p = tmp_path / "x.txt"
-        dst_p.write_bytes(b"existing")
-        progress = make_progress(dst_path=str(dst_p))
-
-        orig_rename = Path.rename
-
-        def boom_rename(self, target, *args, **kwargs):
-            if str(self) == str(dst_p):
-                raise OSError("rename blocked")
-            return orig_rename(self, target, *args, **kwargs)
-        monkeypatch.setattr(Path, "rename", boom_rename)
-
-        sc, outcome, new_dst, err = svc._resolve_collision_for_progress(
-            progress, dst_p,
-        )
-        assert sc is True
-        assert outcome is None
-        assert new_dst is None
-        assert err is not None
-        assert "backup rename failed" in err
-        # Audit emitted with "overwrite-with-backup-failed"
-        modes = [e["details"]["mode"] for e in audit.entries]
-        assert "overwrite-with-backup-failed" in modes
-
     def test_rename_with_suffix_success(self, tmp_path):
         # Lines 2081-2098: mode=rename-with-suffix, find succeeds
         # → (False, MOVED_RENAMED_WITH_SUFFIX, new_path, None) + audit.
@@ -363,135 +305,6 @@ class TestResolveCollisionForProgress:
 # ===========================================================================
 # _cross_source_overwrite_with_backup_for_progress (lines 1713-1786)
 # ===========================================================================
-
-
-class TestCrossSourceOverwriteBackupForProgress:
-    def test_existing_file_id_none_degrades_to_skip(self, monkeypatch):
-        # Lines 1716-1731: _find_existing_dst_file_id_for_overwrite
-        # returns None → emit degraded audit + return None.
-        audit = StubAuditRepository()
-        svc = make_service(audit=audit)
-        progress = make_progress()
-        monkeypatch.setattr(
-            svc, "_find_existing_dst_file_id_for_overwrite",
-            lambda *a, **kw: None,
-        )
-
-        result = svc._cross_source_overwrite_with_backup_for_progress(
-            progress, verify_hash=False,
-            src_source_id="local", dst_source_id="gdrive",
-        )
-        assert result is None
-        modes = [e["details"]["mode"] for e in audit.entries]
-        assert "overwrite-with-backup-degraded-cross-source" in modes
-        details = next(
-            e["details"] for e in audit.entries
-            if e["details"]["mode"] == "overwrite-with-backup-degraded-cross-source"
-        )
-        assert "could not resolve existing dst file_id" in details["reason"]
-
-    def test_backup_rename_fails_degrades_to_skip(self, monkeypatch):
-        # Lines 1737-1752: _attempt_cross_source_backup_rename returns
-        # (False, error) → emit degraded audit + return None.
-        audit = StubAuditRepository()
-        svc = make_service(audit=audit)
-        progress = make_progress()
-        monkeypatch.setattr(
-            svc, "_find_existing_dst_file_id_for_overwrite",
-            lambda *a, **kw: "existing_file_id_123",
-        )
-        monkeypatch.setattr(
-            svc, "_attempt_cross_source_backup_rename",
-            lambda *a, **kw: (False, "plugin does not implement rename"),
-        )
-
-        result = svc._cross_source_overwrite_with_backup_for_progress(
-            progress, verify_hash=False,
-            src_source_id="local", dst_source_id="gdrive",
-        )
-        assert result is None
-        modes = [e["details"]["mode"] for e in audit.entries]
-        assert "overwrite-with-backup-degraded-cross-source" in modes
-
-    def test_retry_returns_moved_yields_success(self, monkeypatch):
-        # Lines 1754-1786: rename succeeds → audit + retry transfer
-        # returns MOVED → return success tuple.
-        audit = StubAuditRepository()
-        svc = make_service(audit=audit)
-        progress = make_progress()
-        monkeypatch.setattr(
-            svc, "_find_existing_dst_file_id_for_overwrite",
-            lambda *a, **kw: "existing_id",
-        )
-        monkeypatch.setattr(
-            svc, "_attempt_cross_source_backup_rename",
-            lambda *a, **kw: (True, None),
-        )
-        _set_transfer_result(
-            monkeypatch, svc,
-            MigrationOutcome.MOVED,
-            actual_file_id="new_dst_id", verified_hash="hash_v",
-        )
-
-        result = svc._cross_source_overwrite_with_backup_for_progress(
-            progress, verify_hash=True,
-            src_source_id="local", dst_source_id="gdrive",
-        )
-        assert result == (MigrationOutcome.MOVED, "new_dst_id", "hash_v")
-        # Audit shows the rename happened
-        modes = [e["details"]["mode"] for e in audit.entries]
-        assert "overwrite-with-backup" in modes
-
-    def test_retry_returns_hash_mismatch_surfaces(self, monkeypatch):
-        # Lines 1782-1785: retry returns HASH_MISMATCH → propagate.
-        audit = StubAuditRepository()
-        svc = make_service(audit=audit)
-        progress = make_progress()
-        monkeypatch.setattr(
-            svc, "_find_existing_dst_file_id_for_overwrite",
-            lambda *a, **kw: "existing_id",
-        )
-        monkeypatch.setattr(
-            svc, "_attempt_cross_source_backup_rename",
-            lambda *a, **kw: (True, None),
-        )
-        _set_transfer_result(
-            monkeypatch, svc,
-            MigrationOutcome.HASH_MISMATCH,
-            actual_file_id="dst_id", verified_hash="bad_hash",
-        )
-
-        result = svc._cross_source_overwrite_with_backup_for_progress(
-            progress, verify_hash=True,
-            src_source_id="local", dst_source_id="gdrive",
-        )
-        assert result == (MigrationOutcome.HASH_MISMATCH, "dst_id", "bad_hash")
-
-    def test_retry_returns_skipped_collision_surfaces(self, monkeypatch):
-        # Lines 1782-1785: retry returns SKIPPED_COLLISION (race condition)
-        # → propagate.
-        audit = StubAuditRepository()
-        svc = make_service(audit=audit)
-        progress = make_progress()
-        monkeypatch.setattr(
-            svc, "_find_existing_dst_file_id_for_overwrite",
-            lambda *a, **kw: "existing_id",
-        )
-        monkeypatch.setattr(
-            svc, "_attempt_cross_source_backup_rename",
-            lambda *a, **kw: (True, None),
-        )
-        _set_transfer_result(
-            monkeypatch, svc,
-            MigrationOutcome.SKIPPED_COLLISION,
-            actual_file_id="dst_id", verified_hash=None,
-        )
-
-        result = svc._cross_source_overwrite_with_backup_for_progress(
-            progress, verify_hash=True,
-            src_source_id="local", dst_source_id="gdrive",
-        )
-        assert result == (MigrationOutcome.SKIPPED_COLLISION, "dst_id", None)
 
 
 # ===========================================================================

@@ -70,32 +70,6 @@ class TestDoctor:
         assert "Sources" in combined
         assert "my_src" in combined
 
-    def test_doctor_reports_missing_send2trash_as_issue(
-        self, runner, isolated_cli_db, monkeypatch,
-    ):
-        """Lines 1685-1687: both vendored + PyPI send2trash imports fail
-        -> red 'missing' message + issue accumulated -> exit 1.
-
-        Need to also remove the attribute on the parent _vendored module
-        so the `from curator._vendored import send2trash` attribute
-        lookup also fails after sys.modules signals ImportError."""
-        import curator._vendored as vendored_mod
-        # Cache + remove the attribute to defeat the `from X import Y` path
-        original = getattr(vendored_mod, "send2trash", None)
-        if original is not None:
-            monkeypatch.delattr(vendored_mod, "send2trash")
-        monkeypatch.setitem(sys.modules, "curator._vendored.send2trash", None)
-        monkeypatch.setitem(sys.modules, "send2trash", None)
-        result = runner.invoke(
-            app,
-            ["--db", str(isolated_cli_db["db_path"]), "doctor"],
-        )
-        assert result.exit_code == 1
-        combined = result.stdout + (result.stderr or "")
-        assert "send2trash" in combined
-        assert "missing" in combined
-        assert "1 issue" in combined
-
     def test_doctor_reports_pypi_ppdeep_as_installed(
         self, runner, isolated_cli_db, monkeypatch,
     ):

@@ -51,6 +51,8 @@ from curator.services.migration import (
 )
 from curator.services.safety import SafetyLevel, SafetyReport
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures (parallel pattern to test_migration.py Phase 1)

@@ -19,7 +19,7 @@ from typer.testing import CliRunner
 from curator.cli.main import app
 
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("working_door")]
 
 
 # ``runner`` and ``cli_db`` fixtures live in the top-level conftest.py.

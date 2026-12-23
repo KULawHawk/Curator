@@ -18,10 +18,11 @@ Conventions:
 from __future__ import annotations
 
 import os
-import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
+
+from loguru import logger
 
 from curator.models.types import (
     ChangeEvent,
@@ -31,6 +32,8 @@ from curator.models.types import (
     SourcePluginInfo,
 )
 from curator.plugins.hookspecs import hookimpl
+from curator.services.retire import RetireError, RetireService
+from curator.services.scratch import NewFile, rename_no_clobber
 
 if TYPE_CHECKING:
     from curator.storage.repositories.source_repo import SourceRepository
@@ -96,6 +99,12 @@ class Plugin:
         # can look up source_type for arbitrary source_ids. Pre-injection
         # we fall back to legacy prefix-matching.
         self._source_repo: "SourceRepository | None" = None
+        # Until build_runtime() injects a configured one, deletes are refused.
+        self._retire = RetireService()
+
+    def set_retire(self, retire: RetireService) -> None:
+        """Inject the removal door. Called by ``build_runtime``."""
+        self._retire = retire
 
     def set_source_repo(self, source_repo: "SourceRepository") -> None:
         """Inject the source_repo for source_type lookup (v1.6.4).
@@ -225,7 +234,7 @@ class Plugin:
         old_path = Path(file_id)
         new_path_obj = Path(new_path)
         new_path_obj.parent.mkdir(parents=True, exist_ok=True)
-        old_path.rename(new_path_obj)
+        rename_no_clobber(old_path, new_path_obj)
         # Return updated FileInfo for the new location
         stat = new_path_obj.stat()
         return FileInfo(
@@ -249,30 +258,14 @@ class Plugin:
     ) -> FileInfo | None:
         """Rename a local file within its current parent (v1.4.0+).
 
-        Atomic on the same filesystem via ``Path.rename`` (which calls
-        ``os.rename`` and is atomic per the POSIX spec). With
-        ``overwrite=False`` (default), raises ``FileExistsError`` if a
-        sibling with ``new_name`` already exists. With ``overwrite=True``
-        replaces whatever's there via ``Path.replace``.
-
-        Used by Tracer Phase 4's cross-source
-        ``--on-conflict=overwrite-with-backup`` flow to rename existing
-        destination files out of the way before the new transfer.
+        Raises ``FileExistsError`` if a sibling with ``new_name`` exists.
+        ``overwrite=True`` does not change that: Curator never replaces a file.
         """
         if not self._owns(source_id):
             return None
         old_path = Path(file_id)
         new_path = old_path.parent / new_name
-        if new_path.exists() and not overwrite:
-            raise FileExistsError(
-                f"local source rename: {new_path} already exists; "
-                f"pass overwrite=True to replace"
-            )
-        if overwrite:
-            # Path.replace is atomic and overwrites unconditionally
-            old_path.replace(new_path)
-        else:
-            old_path.rename(new_path)
+        rename_no_clobber(old_path, new_path)
         stat = new_path.stat()
         return FileInfo(
             file_id=str(new_path),
@@ -293,22 +286,16 @@ class Plugin:
     ) -> bool | None:
         if not self._owns(source_id):
             return None
-        if to_trash:
-            # send2trash will be vendored in Step 8; until then use the
-            # PyPI package if installed, else fall back to os.remove with
-            # a clear log message. Phase Alpha protects us via the audit
-            # log + restore registry; we know what we deleted regardless.
-            try:
-                from send2trash import send2trash  # type: ignore[import-not-found]
-                send2trash(file_id)
-                return True
-            except ImportError:
-                # We're not yet vendored. The TrashService is the proper
-                # caller for to_trash=True paths and will be wired with a
-                # vendored send2trash; this path exists for defensive use.
-                os.remove(file_id)
-                return True
-        os.remove(file_id)
+        if not to_trash:
+            logger.error("permanent delete is not available: {p} left alone", p=file_id)
+            return False
+        try:
+            self._retire.retire(
+                file_id, why="moved or replaced by Curator", cost="copy checked by the caller",
+            )
+        except (RetireError, OSError) as e:
+            logger.error("not confirmed held: {p}: {e}", p=file_id, e=e)
+            return False
         return True
 
     @hookimpl
@@ -324,9 +311,9 @@ class Plugin:
     ) -> FileInfo | None:
         """Create a new file at ``parent_id / name`` atomically.
 
-        v0.40. Implementation uses a temp file in the same directory
-        followed by ``os.replace`` so partial writes never leave a
-        half-formed visible file at the target path.
+        The file is built privately, then published under its name, so a
+        partial write never shows. Raises ``FileExistsError`` if the name is
+        taken; ``overwrite=True`` does not change that.
         """
         if not self._owns(source_id):
             return None
@@ -340,32 +327,15 @@ class Plugin:
             )
 
         target = parent_path / name
-        if target.exists() and not overwrite:
-            raise FileExistsError(
-                f"local source write: {target} already exists; pass overwrite=True to replace"
-            )
+        if target.exists():  # quick answer; publish() checks again
+            raise FileExistsError(f"local source write: {target} already exists")
 
-        # Write to a tempfile in the same directory so os.replace is
-        # truly atomic (cross-device renames would not be).
-        fd, tmp_path = tempfile.mkstemp(
-            prefix=f".{name}.", suffix=".tmp", dir=str(parent_path),
-        )
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(data)
-            # Set mtime if requested (atime is set to mtime too —
-            # we don't try to preserve atime separately).
+        with NewFile(target) as new:
+            new.path.write_bytes(data)
             if mtime is not None:
                 ts = mtime.timestamp()
-                os.utime(tmp_path, (ts, ts))
-            os.replace(tmp_path, target)  # atomic on same FS
-        except Exception:
-            # Best-effort cleanup of the tempfile if anything went wrong.
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
+                os.utime(new.path, (ts, ts))
+            new.publish()
 
         # Return the FileInfo for the newly-written file.
         stat = target.stat()

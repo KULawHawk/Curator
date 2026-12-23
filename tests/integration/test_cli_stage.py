@@ -163,10 +163,10 @@ class TestStageRevertRoundTrip:
         assert revert_payload["restored_count"] == 2
         assert revert_payload["skipped_count"] == 0
 
-        # Originals restored, manifest gone.
+        # Originals restored, nothing left on the manifest.
         assert track1.exists() and track1.read_bytes() == b"audio1"
         assert track2.exists() and track2.read_bytes() == b"audio2"
-        assert not manifest.exists()
+        assert json.loads(manifest.read_text()) == []
 
     def test_revert_unknown_dir_errors_cleanly(
         self, runner, db_path, tmp_path

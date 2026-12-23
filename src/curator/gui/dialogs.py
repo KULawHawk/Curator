@@ -1631,7 +1631,6 @@ class GroupDialog(QDialog):
 
     def _build_ui(self) -> None:
         from PySide6.QtWidgets import (
-            QCheckBox,
             QComboBox,
             QDoubleSpinBox,
             QLineEdit,
@@ -1734,22 +1733,14 @@ class GroupDialog(QDialog):
         self._gr_layout.addWidget(self._lbl_no_results)
         layout.addWidget(self._grp_results, 1)
 
-        # --- Buttons + use-trash toggle -------------------------------
+        # --- Buttons -------------------------------
         row_btn = QHBoxLayout()
         self._btn_find = QPushButton("Find duplicates")
         self._btn_find.setDefault(True)
         self._btn_find.clicked.connect(self._on_find_clicked)
         row_btn.addWidget(self._btn_find)
 
-        self._cb_use_trash = QCheckBox("Move to trash (reversible)")
-        self._cb_use_trash.setChecked(True)
-        self._cb_use_trash.setToolTip(
-            "When checked: applying sends duplicates to OS Recycle Bin + "
-            "Curator's trash registry (restorable). When unchecked: hard delete."
-        )
-        row_btn.addWidget(self._cb_use_trash)
-
-        self._btn_apply = QPushButton("Apply (trash duplicates)")
+        self._btn_apply = QPushButton("Hold duplicates")
         self._btn_apply.clicked.connect(self._on_apply_clicked)
         self._btn_apply.setEnabled(False)
         row_btn.addWidget(self._btn_apply)
@@ -1983,13 +1974,12 @@ class GroupDialog(QDialog):
         from PySide6.QtWidgets import QMessageBox
 
         n = len(self._last_find_report.findings)
-        use_trash = self._cb_use_trash.isChecked()
-        action_word = "move to trash" if use_trash else "HARD DELETE"
+        action_word = "move to holding"
         reply = QMessageBox.question(
             self,
             "Confirm apply",
             f"This will {action_word} <b>{n}</b> non-keeper file(s).<br><br>"
-            f"<b>Use trash:</b> {'yes (reversible)' if use_trash else 'NO (irreversible)'}<br><br>"
+            f"Nothing is deleted. The files go to the holding folder.<br><br>"
             f"Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -2006,7 +1996,6 @@ class GroupDialog(QDialog):
         self._apply_worker = GroupApplyWorker(
             runtime=self.runtime,
             report=self._last_find_report,
-            use_trash=use_trash,
             bridge=self._bridge,
             parent=self,
         )
@@ -2251,14 +2240,6 @@ class CleanupDialog(QDialog):
         self._btn_find.setDefault(True)
         self._btn_find.clicked.connect(self._on_find_clicked)
         row_btn.addWidget(self._btn_find)
-
-        self._cb_use_trash = QCheckBox("Move to trash (reversible)")
-        self._cb_use_trash.setChecked(True)
-        self._cb_use_trash.setToolTip(
-            "When checked: applying sends items to OS Recycle Bin + Curator's "
-            "trash registry (restorable). When unchecked: hard delete."
-        )
-        row_btn.addWidget(self._cb_use_trash)
 
         self._btn_apply = QPushButton("Apply")
         self._btn_apply.clicked.connect(self._on_apply_clicked)
@@ -2517,14 +2498,13 @@ class CleanupDialog(QDialog):
         from PySide6.QtWidgets import QMessageBox
 
         n = len(self._last_find_report.findings)
-        use_trash = self._cb_use_trash.isChecked()
         mode_label = self._current_mode.replace("_", " ")
-        action = "move to trash" if use_trash else "HARD DELETE"
+        action = "move to holding"
         reply = QMessageBox.question(
             self,
             "Confirm apply",
             f"This will {action} <b>{n}</b> {mode_label} item(s).<br><br>"
-            f"<b>Use trash:</b> {'yes (reversible)' if use_trash else 'NO (irreversible)'}<br><br>"
+            f"Nothing is deleted. The files go to the holding folder.<br><br>"
             f"Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -2538,7 +2518,6 @@ class CleanupDialog(QDialog):
         self._apply_worker = CleanupApplyWorker(
             runtime=self.runtime,
             report=self._last_find_report,
-            use_trash=use_trash,
             bridge=self._bridge,
             parent=self,
         )

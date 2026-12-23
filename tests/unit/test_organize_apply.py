@@ -173,8 +173,8 @@ class TestApply:
         assert report.restored_count == 1
         assert original_path.exists()
         assert original_path.read_bytes() == b"audio"
-        # Manifest deleted.
-        assert not (target_root / STAGE_MANIFEST_NAME).exists()
+        # Nothing left on the manifest.
+        assert (target_root / STAGE_MANIFEST_NAME).read_text() == "[]"
 
 
 # ===========================================================================

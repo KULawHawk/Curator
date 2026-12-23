@@ -33,10 +33,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "prefix_bytes": 4096,
         "suffix_bytes": 4096,
     },
+    "retire": {
+        # Curator never deletes. It runs this tool, which moves an item into
+        # a holding folder on the same drive. Until all three are set, every
+        # removal is refused.
+        "tool_path": None,
+        "holding_root": None,
+        "base": None,
+        "who": "curator",
+    },
     "trash": {
-        # Phase Alpha: 'os_recycle_bin' is the only supported provider.
-        # Phase Beta+ may add 'curator_managed' (Curator owns the trash dir).
-        "provider": "os_recycle_bin",
         "restore_metadata": True,
         # ``None`` = never auto-purge from Curator's trash registry.
         "purge_older_than_days": None,

@@ -138,23 +138,19 @@ class GroupApplyWorker(QThread):
         runtime: "CuratorRuntime",
         report: "CleanupReport",
         *,
-        use_trash: bool,
         bridge: GroupProgressBridge,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._runtime = runtime
         self._report = report
-        self._use_trash = use_trash
         self._bridge = bridge
 
     def run(self) -> None:  # noqa: D401 -- QThread API
         """Run the apply. Emits via the bridge; never raises."""
         self._bridge.apply_started.emit(len(self._report.findings))
         try:
-            apply_report = self._runtime.cleanup.apply(
-                self._report, use_trash=self._use_trash,
-            )
+            apply_report = self._runtime.cleanup.apply(self._report)
         except Exception as e:  # noqa: BLE001
             self._bridge.apply_failed.emit(e)
             return
@@ -285,23 +281,19 @@ class CleanupApplyWorker(QThread):
         runtime: "CuratorRuntime",
         report: "CleanupReport",
         *,
-        use_trash: bool,
         bridge: "CleanupProgressBridge",
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._runtime = runtime
         self._report = report
-        self._use_trash = use_trash
         self._bridge = bridge
 
     def run(self) -> None:  # noqa: D401 -- QThread API
         """Run apply, emit via the bridge; never raise."""
         self._bridge.apply_started.emit(len(self._report.findings))
         try:
-            apply_report = self._runtime.cleanup.apply(
-                self._report, use_trash=self._use_trash,
-            )
+            apply_report = self._runtime.cleanup.apply(self._report)
         except Exception as e:  # noqa: BLE001
             self._bridge.apply_failed.emit(e)
             return

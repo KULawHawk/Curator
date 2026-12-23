@@ -6,8 +6,6 @@ Targets 56 uncovered lines + 10 partial branches.
 from __future__ import annotations
 
 import json
-import shutil
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 from uuid import uuid4
@@ -26,7 +24,6 @@ from curator.services.organize import (
 )
 from curator.services.safety import (
     SafetyLevel,
-    SafetyReport,
     SafetyService,
 )
 
@@ -556,8 +553,8 @@ class TestRevertStageMalformedEntry:
 
 
 class TestRevertStageMoveFailure:
-    def test_shutil_move_failure_recorded_as_failed(self, tmp_path, monkeypatch):
-        """Lines 810-823: shutil.move raises -> FAILED outcome."""
+    def test_move_failure_recorded_as_failed(self, tmp_path, monkeypatch):
+        """The move raises -> FAILED outcome."""
         stage_root = tmp_path / "stage"
         stage_root.mkdir()
         staged_file = stage_root / "f.txt"
@@ -569,11 +566,10 @@ class TestRevertStageMoveFailure:
             {"curator_id": str(uuid4()), "original": str(original), "staged": str(staged_file)},
         ]))
 
-        # Force shutil.move to raise
         def _move_boom(src, dst, *a, **kw):
             raise RuntimeError("move denied")
 
-        monkeypatch.setattr(shutil, "move", _move_boom)
+        monkeypatch.setattr("curator.services.organize._move_file", _move_boom)
 
         svc = _svc()
         report = svc.revert_stage(stage_root)

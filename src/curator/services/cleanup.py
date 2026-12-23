@@ -26,21 +26,16 @@ apply-mode plumbing:
 
 All find_* methods are plan-mode by default — they produce a
 :class:`CleanupReport` of findings with sizes + reasons, no
-filesystem changes. :meth:`apply` performs the actual deletions:
-
-  * Empty dirs → ``Path.rmdir`` (refuses non-empty by definition).
-  * Broken symlinks → ``Path.unlink`` (removes the link, not the
-    nonexistent target).
-  * Junk files / duplicate files → vendored send2trash (recoverable
-    from Recycle Bin / Trash), with a fallback to direct
-    ``Path.unlink`` if trash is unavailable.
+filesystem changes. :meth:`apply` hands every item to
+:mod:`curator.services.retire`, which moves it into a holding folder.
+Nothing here deletes, and there is no fallback if holding fails.
 
 SafetyService is consulted on every apply target — REFUSE-tier paths
 (under OS_MANAGED registries) are skipped with a clear reason. This
 prevents a misconfigured cleanup pattern from ever touching
 ``%SystemRoot%`` or similar.
 
-Audit: every successful deletion writes an audit entry via the
+Audit: every item held writes an audit entry via the
 optional :class:`AuditRepository` so cleanup operations are
 introspectable forever.
 """
@@ -63,6 +58,7 @@ from curator.services.fuzzy_index import (
     FuzzyIndex,
     FuzzyIndexUnavailableError,
 )
+from curator.services.retire import RetireError, RetireService, require_identical
 from curator.services.safety import SafetyLevel, SafetyService
 from curator.storage.queries import FileQuery
 from curator.storage.repositories.audit_repo import AuditRepository
@@ -228,6 +224,17 @@ class ApplyReport:
 # CleanupService
 # ---------------------------------------------------------------------------
 
+NO_PERMANENT_DELETE = (
+    "Permanent delete is not available. Items go to the holding folder."
+)
+
+_COST_NOTES = {
+    CleanupKind.EMPTY_DIR: "empty folder; can be made again",
+    CleanupKind.BROKEN_SYMLINK: "link with no target; no content",
+    CleanupKind.JUNK_FILE: "matches a system junk pattern; rebuilt by the system",
+    CleanupKind.DUPLICATE_FILE: "identical copy kept, both SHA-256 checked just before",
+}
+
 
 class CleanupService:
     """Find + remove empty dirs, broken symlinks, junk files, duplicates.
@@ -247,8 +254,10 @@ class CleanupService:
         safety: SafetyService,
         audit: AuditRepository | None = None,
         file_repo: FileRepository | None = None,
+        retire: RetireService | None = None,
     ) -> None:
         self.safety = safety
+        self.retire = retire or RetireService()
         self.audit = audit
         self.file_repo = file_repo
 
@@ -791,26 +800,15 @@ class CleanupService:
         *,
         use_trash: bool = True,
     ) -> ApplyReport:
-        """Perform the deletions described in ``report``.
+        """Move everything in ``report`` into the holding folder.
 
-        Args:
-            report: a :class:`CleanupReport` from one of the find_*
-                methods. The report's ``kind`` determines deletion
-                strategy:
-                  * EMPTY_DIR → ``Path.rmdir`` (system junk files
-                    are unlinked first if present so rmdir succeeds)
-                  * BROKEN_SYMLINK → ``Path.unlink``
-                  * JUNK_FILE → vendored send2trash if available and
-                    ``use_trash=True``, else ``Path.unlink``
-            use_trash: only affects junk files. When True (default),
-                files are sent to the OS Recycle Bin / Trash so the
-                user can recover them. When False (or trash unavailable),
-                files are permadeleted.
+        Each item goes through :class:`~curator.services.retire.RetireService`.
+        If that refuses or fails, the item stays and is reported FAILED; no
+        other way of removing it is tried. Duplicates are compared again by
+        SHA-256 first, so a file edited since the scan is left alone.
 
-        Returns an :class:`ApplyReport` with per-finding outcomes.
-        SafetyService is consulted on every target — REFUSE-tier paths
-        are skipped without modification. The on-disk world should
-        never see a destructive action against an OS_MANAGED path.
+        ``use_trash=False`` once meant "delete permanently". It is still
+        accepted so old callers get a clear refusal instead of a crash.
         """
         out = ApplyReport(
             kind=report.kind,
@@ -855,10 +853,12 @@ class CleanupService:
                 continue
 
             try:
-                self._delete_one(finding, target, use_trash=use_trash)
+                if not use_trash:
+                    raise RetireError(NO_PERMANENT_DELETE)
+                self._remove_one(finding, target)
             except Exception as e:
                 logger.error(
-                    "cleanup apply: delete failed for {p}: {e}",
+                    "cleanup apply: {p}: {e}",
                     p=finding.path, e=e,
                 )
                 out.results.append(ApplyResult(
@@ -890,7 +890,7 @@ class CleanupService:
                             "kind": report.kind.value,
                             "size": finding.size,
                             **finding.details,
-                            "use_trash": use_trash,
+                            "held": True,
                         },
                     )
                 except Exception as e:  # pragma: no cover — defensive
@@ -907,48 +907,25 @@ class CleanupService:
         )
         return out
 
-    def _delete_one(
-        self,
-        finding: CleanupFinding,
-        target: Path,
-        *,
-        use_trash: bool,
-    ) -> None:
-        """Strategy-pick deletion based on finding kind. Raises on failure."""
+    def _remove_one(self, finding: CleanupFinding, target: Path) -> None:
+        """Hand one finding to the removal door. Raises if it was not held."""
+        kept = ""
         if finding.kind == CleanupKind.EMPTY_DIR:
-            # Remove any system-junk files first so rmdir succeeds.
-            junk_present = finding.details.get("system_junk_present", []) or []
-            for junk_name in junk_present:
-                junk_path = target / junk_name
-                try:
-                    junk_path.unlink()
-                except OSError:
-                    pass  # Best effort; rmdir below may still succeed
-            target.rmdir()
-
-        elif finding.kind == CleanupKind.BROKEN_SYMLINK:
-            target.unlink()
-
-        elif finding.kind in (CleanupKind.JUNK_FILE, CleanupKind.DUPLICATE_FILE):
-            # Both junk files and duplicate files use the same
-            # send2trash-with-permadelete-fallback path. Duplicates
-            # especially benefit from trash mode — if the dedup
-            # heuristic picked the wrong keeper, the user can recover
-            # from Recycle Bin / Trash.
-            if use_trash:
-                try:
-                    from curator._vendored.send2trash import send2trash
-                    send2trash(str(target))
-                    return
-                except Exception as e:
-                    logger.debug(
-                        "send2trash failed for {p} ({e}); falling back to unlink",
-                        p=target, e=e,
-                    )
-            target.unlink()
-
-        else:
+            expected = set(finding.details.get("system_junk_present", []) or [])
+            extra = {e.name for e in target.iterdir()} - expected
+            if extra:
+                raise RetireError(f"{target} is no longer empty.")
+        elif finding.kind == CleanupKind.DUPLICATE_FILE:
+            kept = finding.details.get("kept_path") or ""
+            require_identical(kept, target)
+        elif finding.kind not in (CleanupKind.BROKEN_SYMLINK, CleanupKind.JUNK_FILE):
             raise ValueError(f"unknown CleanupKind: {finding.kind}")
+        self.retire.retire(
+            target,
+            why=f"cleanup {finding.kind.value}" + (f", same as {kept}" if kept else ""),
+            cost=_COST_NOTES[finding.kind],
+        )
+
 
     # ------------------------------------------------------------------
     # Index sync (v0.29)

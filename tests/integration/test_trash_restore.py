@@ -22,11 +22,10 @@ from curator.models import BundleEntity, BundleMembership, FileEntity
 from curator.services import (
     NotInTrashError,
     RestoreImpossibleError,
-    Send2TrashUnavailableError,
 )
 
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("working_door")]
 
 
 def _scan_one_file(make_file, services, repos, name: str, content: str = "") -> FileEntity:

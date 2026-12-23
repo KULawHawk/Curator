@@ -106,11 +106,11 @@ Querying the audit log is how you answer "what actually happened to this file" o
 
 `curator trash` does NOT permanently delete. It:
 1. Captures the file's full metadata (path, hash, lineage, bundle memberships)
-2. Sends the actual file to the OS Recycle Bin (Windows) / `~/.Trash` (macOS)
+2. Moves the actual file into the holding folder set under `[retire]` in `curator.toml`, where a ledger line records it. If that isn't set up, nothing is removed
 3. Marks the file row in the index as trashed
 4. Writes an audit entry
 
-`curator restore` reverses the above. Until you empty the Recycle Bin, every trash is reversible.
+To put a held file back, move it by hand using the ledger, then run `curator scan`. `curator restore` works only for older records that point at the Recycle Bin.
 
 ### Plugins (Atrium safety + citation, plus core)
 
@@ -144,7 +144,7 @@ Run integrity + health checks against the index and the environment.
 curator doctor
 ```
 
-Reports: config source, DB path, log path, registered plugins, vendored dependency status (`ppdeep`, `send2trash`), index stats (file count, audit count), source list with file counts.
+Reports: config source, DB path, log path, registered plugins, vendored dependency status (`ppdeep`), whether removal is set up, index stats (file count, audit count), source list with file counts.
 
 **When to use:** any time something seems off, or after install.
 
@@ -228,7 +228,7 @@ Each defaults to plan-mode; pass `--apply` to actually trash items.
 
 ### `curator trash` and `curator restore`
 
-Soft-delete a file (it goes to OS Recycle Bin), or restore one.
+Move a file to the holding folder, or restore an older Recycle Bin record.
 
 ```powershell
 curator trash "C:\path\to\file.txt"                          # plan only
@@ -290,7 +290,7 @@ curator migrate --abort <job_id>                    # cancel
 Conflict handling (when destination already has a file):
 - `--on-conflict skip` (default): leave src unchanged, log skipped
 - `--on-conflict fail`: stop the job
-- `--on-conflict overwrite-with-backup`: rename existing dst to `<name>.bak`, then move src
+- `--on-conflict overwrite-with-backup`: no longer available; skips the file
 - `--on-conflict rename-with-suffix`: write src to `<name>_2.ext`, etc.
 
 Cross-source retry: `--max-retries 3` for transient quota/rate-limit errors.
@@ -439,7 +439,7 @@ All MCP tools are **read-only**. Destructive operations (trash, migrate apply, e
 | **Inbox** | Pending review queue | (read-only viewer) |
 | **Browser** | Every indexed file | Right-click → "Send to Trash..." |
 | **Bundles** | All bundles + member counts | Right-click → "Dissolve" / "New" / "Edit" |
-| **Trash** | Trashed file records | Right-click → "Restore..." (often raises `RestoreImpossibleError` on Windows due to send2trash limitation; manual restore from Recycle Bin is the workaround) |
+| **Trash** | Trashed file records | Right-click → "Restore..." (held files are put back by hand from the holding folder's ledger) |
 | **Migrate** | Phase 2 migration jobs + per-file progress | View status, abort, resume |
 | **Audit Log** | Audit log table | (read-only viewer) |
 | **Settings** | Config table | (read-only viewer in v1.6) |

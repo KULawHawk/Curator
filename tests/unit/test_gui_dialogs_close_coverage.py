@@ -84,7 +84,7 @@ def _stubs_cleanup():
             return False
 
     class _Apply(QThread):
-        def __init__(self, *, runtime, report, use_trash, bridge, parent=None):
+        def __init__(self, *, runtime, report, bridge, parent=None):
             super().__init__(parent)
 
         def start(self):
@@ -446,7 +446,7 @@ def _stubs_group(find_completes=None):
             return False
 
     class _Apply(QThread):
-        def __init__(self, *, runtime, report, use_trash, bridge, parent=None):
+        def __init__(self, *, runtime, report, bridge, parent=None):
             super().__init__(parent)
 
         def start(self):

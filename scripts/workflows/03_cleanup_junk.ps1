@@ -3,7 +3,7 @@
     Workflow: Find empty dirs, broken symlinks, junk files; report; optionally trash.
 .DESCRIPTION
     Runs all 3 cleanup categories under a chosen root, summarizes what's there,
-    asks for confirmation before any destructive action, then trashes (Recycle Bin).
+    asks for confirmation before any destructive action, then moves files to holding.
     Uses --json output for reliable parsing.
 #>
 [CmdletBinding()]
@@ -93,9 +93,9 @@ foreach ($pair in @(
 }
 
 # ---- Apply ----
-Show-Section "Apply (REVERSIBLE via Recycle Bin)"
+Show-Section "Apply (moves to the holding folder)"
 Write-Host "  Total items to clean: $totalItems"
-Write-Host "  All items go to Recycle Bin; nothing is permanently deleted."
+Write-Host "  All items go to the holding folder; nothing is permanently deleted."
 
 if (-not (Read-Confirmation "Clean up $totalItems items now?" -Default "no")) {
     Write-Host "Skipped. Nothing changed." -ForegroundColor Yellow
@@ -122,6 +122,6 @@ if ($symCount -gt 0) {
 
 Write-Host ""
 Write-Host "==============================================" -ForegroundColor Green
-Write-Host "  Done. Items are in the Recycle Bin (reversible)." -ForegroundColor Green
+Write-Host "  Done. Items are in the holding folder." -ForegroundColor Green
 Write-Host "==============================================" -ForegroundColor Green
 Read-Host "Press Enter to close"

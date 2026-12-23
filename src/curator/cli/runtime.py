@@ -43,6 +43,7 @@ from curator.services import (
 from curator.services.forecast import ForecastService
 from curator.services.pii_scanner import PIIScanner
 from curator.services.metadata_stripper import MetadataStripper
+from curator.services.retire import RetireService
 from curator.services.tier import TierService
 from curator.storage import CuratorDB
 from curator.storage.repositories import (
@@ -185,6 +186,9 @@ def build_runtime(
     local_plugin = pm.get_plugin("curator.core.local_source")
     if local_plugin is not None and hasattr(local_plugin, "set_source_repo"):
         local_plugin.set_source_repo(source_repo)
+    retire = RetireService.from_config(config)
+    if local_plugin is not None and hasattr(local_plugin, "set_retire"):
+        local_plugin.set_retire(retire)
 
     # Services
     audit = AuditService(audit_repo)
@@ -199,7 +203,9 @@ def build_runtime(
 
     lineage = LineageService(pm, file_repo, lineage_repo, fuzzy_index=fuzzy_index)
     bundle = BundleService(pm, bundle_repo, file_repo)
-    trash = TrashService(pm, file_repo, trash_repo, bundle_repo, audit_repo)
+    trash = TrashService(
+        pm, file_repo, trash_repo, bundle_repo, audit_repo, retire=retire,
+    )
     scan = ScanService(
         pm, file_repo, source_repo, job_repo,
         hash_pipeline, classification, lineage, audit,
@@ -215,7 +221,9 @@ def build_runtime(
         music=music, photo=photo, document=document, code=code,
         audit=audit_repo,
     )
-    cleanup = CleanupService(safety, audit=audit_repo, file_repo=file_repo)
+    cleanup = CleanupService(
+        safety, audit=audit_repo, file_repo=file_repo, retire=retire,
+    )
     # v1.1.0a1: Migration tool (Tracer Phase 1).
     # v1.1.0a2: Phase 2 Session A -- pass migration_job_repo for create_job/run_job.
     # v1.1.0a3: Phase 2 Session B -- pass pm for cross-source via curator_source_write hook.
@@ -231,6 +239,7 @@ def build_runtime(
         # has share_visibility='public'.
         source_repo=source_repo,
         metadata_stripper=metadata_stripper,
+        retire=retire,
     )
     forecast = ForecastService(db)
     pii_scanner = PIIScanner()

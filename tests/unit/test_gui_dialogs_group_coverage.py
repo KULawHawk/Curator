@@ -127,7 +127,7 @@ def _make_worker_stubs(
             return False
 
     class _StubApplyWorker(QThread):
-        def __init__(self, *, runtime, report, use_trash, bridge, parent=None):
+        def __init__(self, *, runtime, report, bridge, parent=None):
             super().__init__(parent)
             self._bridge = bridge
 
@@ -522,32 +522,6 @@ class TestApplyPhase:
         # Failed > 0 → orange color in status
         assert "Apply complete" in dlg._lbl_status.text()
         assert dlg.last_apply_report.results[1].error == "permission denied"
-
-    def test_apply_with_hard_delete(
-        self, qapp, qtbot, monkeypatch, silence_qmessagebox,
-    ):
-        """Unchecking use_trash → confirm shows 'HARD DELETE'."""
-        from curator.gui.dialogs import GroupDialog
-        rt = MagicMock()
-        rt.source_repo.list_all.return_value = []
-        find_report = _make_find_report(findings=[_make_finding()])
-        apply_report = _make_apply_report(results=[
-            _make_apply_result(outcome=_MockOutcome.DELETED),
-        ])
-        stub_find, stub_apply, stub_bridge = _make_worker_stubs(
-            find_completes_with=find_report,
-            apply_completes_with=apply_report,
-        )
-        import curator.gui.cleanup_signals as cs
-        monkeypatch.setattr(cs, "GroupFindWorker", stub_find)
-        monkeypatch.setattr(cs, "GroupApplyWorker", stub_apply)
-        monkeypatch.setattr(cs, "GroupProgressBridge", stub_bridge)
-        dlg = GroupDialog(rt)
-        qtbot.addWidget(dlg)
-        dlg._cb_use_trash.setChecked(False)  # hard delete
-        dlg._on_find_clicked()
-        dlg._on_apply_clicked()
-        assert dlg.last_apply_report is apply_report
 
     def test_apply_fails(
         self, qapp, qtbot, monkeypatch, silence_qmessagebox,

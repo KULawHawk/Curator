@@ -301,3 +301,45 @@ def strip_ansi():
     def _strip(text: str) -> str:
         return _ANSI_ESCAPE_PATTERN.sub("", text)
     return _strip
+
+
+# ---------------------------------------------------------------------------
+# Opt-in switches for tests of features this build ships turned off, and for
+# tests that need the removal door to work. Ask for them by name, or with
+# ``pytestmark = pytest.mark.usefixtures(...)``; nothing here is automatic.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def network_on(monkeypatch):
+    monkeypatch.setattr("curator.build_policy.NETWORK_FEATURES", True)
+
+
+@pytest.fixture
+def claude_connection_on(monkeypatch):
+    monkeypatch.setattr("curator.build_policy.CLAUDE_CONNECTION", True)
+
+
+@pytest.fixture
+def working_door(monkeypatch, tmp_path_factory):
+    """Every RetireService really moves the item to a holding folder.
+
+    Returns the list of ``(path, why)`` it was asked for. The checks inside
+    RetireService are covered by tests/acceptance, not here.
+    """
+    import os
+    import shutil
+
+    from curator.services.retire import RetireError, RetireService
+
+    root = tmp_path_factory.mktemp("holding")
+    asked: list[tuple[str, str]] = []
+
+    def retire(self, path, *, why, cost):
+        if not os.path.lexists(path):
+            raise RetireError(f"{path} does not exist.")
+        asked.append((str(path), why))
+        shutil.move(str(path), str(root / f"{len(asked)}"))
+
+    monkeypatch.setattr(RetireService, "retire", retire)
+    return asked

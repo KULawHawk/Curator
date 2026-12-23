@@ -90,30 +90,6 @@ class TestDoctorVendoredFallback:
         assert "ppdeep" in combined
         assert "missing" in combined
 
-    def test_send2trash_pypi_fallback_when_vendored_missing(
-        self, runner, isolated_cli_db, monkeypatch,
-    ):
-        """Line 1684: vendored send2trash missing -> PyPI send2trash present."""
-        import curator._vendored as vendored_mod
-        original = getattr(vendored_mod, "send2trash", None)
-        if original is not None:
-            monkeypatch.delattr(vendored_mod, "send2trash")
-        monkeypatch.setitem(sys.modules, "curator._vendored.send2trash", None)
-        # Provide PyPI send2trash
-        fake_s2t = types.ModuleType("send2trash")
-        monkeypatch.setitem(sys.modules, "send2trash", fake_s2t)
-
-        result = runner.invoke(
-            app,
-            ["--db", str(isolated_cli_db["db_path"]), "doctor"],
-        )
-        combined = result.stdout + (result.stderr or "")
-        assert "send2trash" in combined
-        # Either "installed" (PyPI) or "vendored" depending on env;
-        # both indicate success
-        assert "installed" in combined or "vendored" in combined
-
-
 # ---------------------------------------------------------------------------
 # Organize SAFE file WITHOUT a proposal (line 2125)
 # ---------------------------------------------------------------------------

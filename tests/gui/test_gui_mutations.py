@@ -36,6 +36,8 @@ from curator.models.bundle import BundleEntity, BundleMembership
 from curator.models.file import FileEntity
 from curator.models.source import SourceConfig
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -64,7 +66,7 @@ def runtime_with_real_file(tmp_path):
     except Exception:
         pass
 
-    # Create a real file on disk so send2trash has something to operate on.
+    # Create a real file on disk so there is something to operate on.
     real_file = tmp_path / "to_be_trashed.txt"
     real_file.write_text("trash me\n")
 
@@ -136,7 +138,7 @@ class TestPerformTrash:
                 entity.curator_id, reason="test trash",
             )
             assert success is True
-            assert "Sent to OS Recycle Bin" in message
+            assert "Moved to the holding folder" in message
             # File row marked deleted.
             db_row = rt.file_repo.get(entity.curator_id)
             assert db_row.deleted_at is not None
@@ -158,7 +160,7 @@ class TestPerformTrash:
             fake_id = uuid4()
             success, message = window._perform_trash(fake_id, reason="bogus")
             assert success is False
-            assert "Failed to send to Trash" in message
+            assert "Not completed" in message
         finally:
             window.deleteLater()
 
@@ -175,9 +177,8 @@ class TestPerformTrash:
             success, message = window._perform_trash(
                 entity.curator_id, reason="missing disk",
             )
-            # send2trash raises when the file doesn't exist; method catches.
             assert success is False
-            assert "Failed" in message
+            assert "does not exist" in message
         finally:
             window.deleteLater()
 
@@ -191,9 +192,7 @@ class TestPerformRestore:
     def test_restore_handles_impossible_gracefully(
         self, qapp, runtime_with_real_file
     ):
-        """On Windows, restore raises RestoreImpossibleError because send2trash
-        doesn't record os_trash_location. The GUI must report this without
-        crashing."""
+        """Held files are put back by hand; the GUI says so without crashing."""
         rt, entity, _real_file = runtime_with_real_file
         window = CuratorMainWindow(rt)
         try:
@@ -202,11 +201,8 @@ class TestPerformRestore:
             assert ok is True
             # Now try to restore.
             success, message = window._perform_restore(entity.curator_id)
-            # On Windows this fails with the friendly message;
-            # on Linux freedesktop / macOS it might succeed -- both
-            # outcomes are acceptable, just don't crash.
-            if not success:
-                assert "manually" in message.lower() or "Failed" in message
+            assert success is False
+            assert "LEDGER.md" in message
         finally:
             window.deleteLater()
 

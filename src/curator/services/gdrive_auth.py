@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from curator.build_policy import require_network
+
 
 DEFAULT_ALIAS = "default"
 """When users don't pass an alias, default to this name."""
@@ -211,6 +213,7 @@ def run_interactive_auth(
     Side effects:
         Writes ``credentials.json`` at ``paths.credentials`` on success.
     """
+    require_network("Google Drive")
     try:
         from pydrive2.auth import GoogleAuth
     except ImportError as e:

@@ -34,6 +34,8 @@ from curator.storage import CuratorDB
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.source_repo import SourceRepository
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -371,8 +373,7 @@ class TestApplyDuplicates:
         ])
         report = cleanup.find_duplicates()
         assert report.count == 1
-        # Apply with --no-trash so test doesn't depend on trash backend.
-        result = cleanup.apply(report, use_trash=False)
+        result = cleanup.apply(report)
         assert result.deleted_count == 1
         assert result.failed_count == 0
         assert keeper.exists()
@@ -394,7 +395,7 @@ class TestApplyDuplicates:
             (str(dup), "hk", 1, now),
         ])
         report = cleanup.find_duplicates()
-        cleanup.apply(report, use_trash=False)
+        cleanup.apply(report)
         assert audit.log.call_count == 1
         kwargs = audit.log.call_args.kwargs
         assert kwargs["actor"] == "curator.cleanup"
@@ -422,7 +423,7 @@ class TestApplyDuplicates:
             (str(dup), "hk", 1, now),
         ])
         report = svc.find_duplicates()
-        result = svc.apply(report, use_trash=False)
+        result = svc.apply(report)
         assert result.deleted_count == 0
         assert result.skipped_count == 1
         assert result.results[0].outcome == ApplyOutcome.SKIPPED_REFUSE

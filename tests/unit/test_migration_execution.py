@@ -48,6 +48,8 @@ from tests.unit.test_migration_plan_apply import (
     make_service,
 )
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ===========================================================================
 # Helpers
@@ -291,51 +293,6 @@ class TestCollisionResolveModes:
         # Conflict audit emitted
         actions = [e["action"] for e in audit.entries]
         assert any("conflict" in a for a in actions)
-
-    def test_overwrite_with_backup_success(self, tmp_path):
-        # Lines 1941-1961: overwrite-with-backup renames dst → backup,
-        # then proceeds with the move; outcome becomes
-        # MOVED_OVERWROTE_WITH_BACKUP.
-        svc, plan, src, dst, _ = _build_setup(
-            tmp_path, mode="overwrite-with-backup", pre_existing_dst=True,
-        )
-        report = svc.apply(plan, verify_hash=False)
-        result_move = report.moves[0]
-
-        assert result_move.outcome == MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP
-        # dst exists at the new location with src content
-        assert dst.exists()
-        assert dst.read_bytes() == b"source bytes"
-        # A backup file exists in the same dir
-        backups = [p for p in dst.parent.iterdir()
-                   if "backup" in p.name or "curator-backup" in p.name]
-        assert len(backups) >= 1
-
-    def test_overwrite_with_backup_rename_oserror_fails_gracefully(
-        self, monkeypatch, tmp_path,
-    ):
-        # Lines 1945-1956: dst.rename(backup_path) raises OSError →
-        # FAILED_DUE_TO_CONFLICT + error message + audit.
-        svc, plan, src, dst, audit = _build_setup(
-            tmp_path, mode="overwrite-with-backup",
-            pre_existing_dst=True, audit=True,
-        )
-
-        # Force the rename to fail when target name suggests a backup.
-        orig_rename = Path.rename
-
-        def selective_rename(self, target):
-            target_str = str(target)
-            if "backup" in target_str:
-                raise OSError("simulated cross-volume rename failure")
-            return orig_rename(self, target)
-
-        monkeypatch.setattr(Path, "rename", selective_rename)
-        report = svc.apply(plan, verify_hash=False)
-        result_move = report.moves[0]
-
-        assert result_move.outcome == MigrationOutcome.FAILED_DUE_TO_CONFLICT
-        assert "backup rename failed" in (result_move.error or "")
 
     def test_rename_with_suffix_success_picks_free_name(self, tmp_path):
         # Lines 1963-1984: rename-with-suffix mutates move.dst_path to

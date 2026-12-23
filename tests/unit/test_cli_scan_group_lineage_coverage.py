@@ -285,7 +285,7 @@ class TestGroup:
         assert result.exit_code == 0
         combined = result.stdout + (result.stderr or "")
         assert "hash" in combined
-        assert "would trash" in combined.lower()
+        assert "would hold" in combined.lower()
         assert "/a.txt" in combined  # primary (shortest)
 
     def test_dry_run_json_output(self, runner, isolated_cli_db):
@@ -304,6 +304,7 @@ class TestGroup:
     def test_apply_calls_trash(self, runner, isolated_cli_db, monkeypatch):
         """Line 501-509: --apply calls rt.trash.send_to_trash on non-primary."""
         a, b, c = _setup_dup_group(isolated_cli_db)
+        monkeypatch.setattr("curator.cli.main.require_identical", lambda *_: None)
         # Stub send_to_trash to track calls
         sent = []
         from curator.services.trash import TrashService
@@ -380,6 +381,7 @@ class TestGroup:
     def test_apply_trash_error_logged(self, runner, isolated_cli_db, monkeypatch):
         """Lines 510-511: TrashError caught + logged to stderr, continues."""
         _setup_dup_group(isolated_cli_db)
+        monkeypatch.setattr("curator.cli.main.require_identical", lambda *_: None)
         from curator.services.trash import TrashService, TrashError
 
         def _stub_send_raise(self, curator_id, *, reason, actor):
@@ -392,8 +394,9 @@ class TestGroup:
             ["--db", str(isolated_cli_db["db_path"]), "group", "--apply",
              "--keep", "shortest_path"],
         )
-        # Should NOT exit non-zero — errors are logged and the loop continues
-        assert result.exit_code == 0
+        # Every file is tried, and the command says it did not finish.
+        assert result.exit_code == 1
+        assert "0 duplicate file(s) moved to holding" in result.stdout
         combined = result.stdout + (result.stderr or "")
         assert "simulated trash failure" in combined
 

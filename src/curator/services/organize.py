@@ -33,7 +33,6 @@ introspectable after the fact even if the manifest gets deleted.
 from __future__ import annotations
 
 import json
-import shutil
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -50,6 +49,8 @@ from curator.services.music import MusicService
 from curator.services.musicbrainz import MusicBrainzClient
 from curator.services.document import DocumentService
 from curator.services.photo import PhotoService
+from curator.services.scratch import move_file as _move_file
+from curator.services.scratch import rename_no_clobber, write_own_record
 from curator.services.safety import (
     SafetyConcern,
     SafetyLevel,
@@ -583,7 +584,7 @@ class OrganizeService:
 
             try:
                 staged.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(f.source_path, str(staged))
+                _move_file(f.source_path, staged)
             except Exception as e:
                 logger.error(
                     "stage move failed for {p}: {e}",
@@ -691,15 +692,19 @@ class OrganizeService:
         """Append successful moves to the manifest file under stage_root."""
         manifest_path = stage_root / STAGE_MANIFEST_NAME
         existing: list[dict] = []
+        aside: Path | None = None
         if manifest_path.exists():
             try:
                 existing = json.loads(manifest_path.read_text(encoding="utf-8"))
                 if not isinstance(existing, list):
                     existing = []
             except (OSError, json.JSONDecodeError):
+                aside = manifest_path.with_name(
+                    f"{STAGE_MANIFEST_NAME}.unreadable-{utcnow_naive():%Y%m%dT%H%M%S%f}"
+                )
                 logger.warning(
-                    "existing manifest at {p} is unreadable; rewriting",
-                    p=manifest_path,
+                    "manifest at {p} is unreadable; keeping it as {a}",
+                    p=manifest_path, a=aside.name,
                 )
                 existing = []
 
@@ -714,9 +719,9 @@ class OrganizeService:
             })
 
         try:
-            manifest_path.write_text(
-                json.dumps(existing, indent=2), encoding="utf-8"
-            )
+            if aside is not None:
+                rename_no_clobber(manifest_path, aside)
+            write_own_record(manifest_path, json.dumps(existing, indent=2))
         except OSError as e:
             logger.error(
                 "failed to write stage manifest {p}: {e}",
@@ -743,7 +748,7 @@ class OrganizeService:
           * **FAILED** — IO error.
 
         Successfully reverted entries are removed from the manifest.
-        If all entries succeed, the manifest file is deleted.
+        If all entries succeed, the manifest is left holding an empty list.
 
         Raises:
             FileNotFoundError: no manifest at stage_root.
@@ -806,7 +811,7 @@ class OrganizeService:
 
             try:
                 original_p.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(staged_p), str(original_p))
+                _move_file(staged_p, original_p)
             except Exception as e:
                 logger.error(
                     "revert move failed for {p}: {e}",
@@ -853,14 +858,9 @@ class OrganizeService:
 
         report.completed_at = utcnow_naive()
 
-        # Update or remove the manifest.
+        # Keep only what is still staged. An empty list means all is back.
         try:
-            if remaining:
-                manifest_path.write_text(
-                    json.dumps(remaining, indent=2), encoding="utf-8"
-                )
-            else:
-                manifest_path.unlink()
+            write_own_record(manifest_path, json.dumps(remaining, indent=2))
         except OSError as e:  # pragma: no cover
             logger.warning(
                 "failed to update manifest at {p}: {e}",

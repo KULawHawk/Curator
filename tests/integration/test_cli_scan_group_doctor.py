@@ -17,7 +17,7 @@ from typer.testing import CliRunner
 from curator.cli.main import app
 
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("working_door")]
 
 
 # ``runner`` and ``cli_db`` fixtures live in the top-level conftest.py.
@@ -167,9 +167,8 @@ class TestCliDoctor:
     def test_doctor_reports_vendored_optional_deps(self, runner, cli_db):
         result = _invoke(runner, cli_db, "doctor")
         assert result.exit_code == 0
-        # ppdeep + send2trash both vendored after Step 8
         assert "ppdeep" in result.stdout
-        assert "send2trash" in result.stdout
+        assert "not set up" in result.stdout  # no holding folder configured
 
     def test_doctor_lists_sources_after_scan(self, runner, cli_db, tmp_path):
         tree = tmp_path / "t"

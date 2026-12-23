@@ -15,8 +15,8 @@ Subcommand groups:
   * ``curator lineage <id-or-path>``         — show edges for a file
   * ``curator bundles ...``                  — bundle subcommands
   * ``curator sources ...``                  — source registration & toggling
-  * ``curator trash <id-or-path> [--apply]`` — send to OS trash
-  * ``curator restore <id> [--apply]``       — restore from OS trash
+  * ``curator trash <id-or-path> [--apply]`` — move to the holding folder
+  * ``curator restore <id> [--apply]``       — restore an old trash record
   * ``curator audit [--since/--actor/...]``  — query audit log
   * ``curator watch [SOURCE]``               — watch local sources for FS events
   * ``curator safety check <path>``          — inspect a path for organize-safety concerns
@@ -24,9 +24,9 @@ Subcommand groups:
   * ``curator organize <source> --stage <dir>`` — actually move SAFE proposals into staging
   * ``curator organize <source> --apply``    — actually move SAFE proposals into target_root (final)
   * ``curator organize-revert <stage_dir>``  — undo a previous --stage or --apply operation
-  * ``curator cleanup empty-dirs <root>``    — find empty directories (--apply removes)
-  * ``curator cleanup broken-symlinks <root>`` — find broken symlinks (--apply unlinks)
-  * ``curator cleanup junk <root>``          — find platform junk files (--apply trashes)
+  * ``curator cleanup empty-dirs <root>``    — find empty directories (--apply moves them to holding)
+  * ``curator cleanup broken-symlinks <root>`` — find broken symlinks (--apply moves them to holding)
+  * ``curator cleanup junk <root>``          — find platform junk files (--apply moves them to holding)
   * ``curator doctor``                       — integrity / health check
 
 Global options live on the root callback: ``--config`` (path to
@@ -53,7 +53,7 @@ from loguru import logger
 from rich.console import Console
 from rich.table import Table
 
-from curator import __version__
+from curator import __version__, build_policy
 from curator.cli.runtime import CuratorRuntime, build_runtime
 from curator.cli.util import CHECK, CROSS, ARROW, LARROW, ELLIPSIS, BLOCK, WARN, SUPER2, build_csv_writer, safe_glyphs
 from curator.config import Config
@@ -66,12 +66,13 @@ from curator.services import (
     NotInTrashError,
     OrganizePlan,
     RestoreImpossibleError,
-    Send2TrashUnavailableError,
     StageOutcome,
     StageReport,
     TrashError,
     TrashVetoed,
 )
+from curator.services.cleanup import NO_PERMANENT_DELETE
+from curator.services.retire import RetireError, require_identical
 from curator.storage.queries import FileQuery
 
 
@@ -428,6 +429,22 @@ def group(
         would_trash_total += len(non_primary)
         resolved_groups.append((h, primary, non_primary))
 
+    held: list[str] = []
+    not_held: dict[str, str] = {}
+    if apply:
+        for _h, primary, dups in resolved_groups:
+            for f in dups:
+                try:
+                    require_identical(primary.source_path, f.source_path)
+                    rt.trash.send_to_trash(
+                        f.curator_id,
+                        reason=f"duplicate of {primary.source_path}",
+                        actor="cli.group",
+                    )
+                    held.append(f.source_path)
+                except (TrashError, RetireError, OSError) as e:
+                    not_held[f.source_path] = str(e)
+
     if rt.json_output:
         _emit_json(rt, {
             "groups": [
@@ -444,30 +461,30 @@ def group(
             ],
             "would_trash": would_trash_total,
             "applied": apply,
+            "held": held,
+            "not_held": not_held,
         })
     else:
         for h, primary, dups in resolved_groups:
             console.print(f"[bold]hash[/] {h[:16]}{ELLIPSIS} [dim]({len(dups) + 1} files)[/]")
             console.print(f"  [green]keep:[/]    {primary.source_path}")
             for f in dups:
-                marker = "[red]trash:[/]" if apply else "[yellow]would trash:[/]"
+                marker = (
+                    "[yellow]would hold:[/]" if not apply
+                    else "[red]left in place:[/]" if f.source_path in not_held
+                    else "[green]held:[/]"
+                )
                 console.print(f"  {marker} {f.source_path}")
         console.print(
-            f"\n{would_trash_total} duplicate file(s) "
-            f"{'trashed' if apply else 'would be trashed'}."
+            f"\n{len(held)} duplicate file(s) moved to holding."
+            if apply else
+            f"\n{would_trash_total} duplicate file(s) would be moved to holding."
         )
 
-    if apply:
-        for h, primary, dups in resolved_groups:
-            for f in dups:
-                try:
-                    rt.trash.send_to_trash(
-                        f.curator_id,
-                        reason=f"duplicate of {primary.source_path}",
-                        actor="cli.group",
-                    )
-                except (TrashError, Send2TrashUnavailableError) as e:
-                    _err_console(rt).print(f"[red]{CROSS}[/] {f.source_path}: {e}")
+    for path, why in not_held.items():
+        _err_console(rt).print(f"[red]{CROSS}[/] {path}: {why}")
+    if not_held:
+        raise typer.Exit(code=1)
 
 
 def _pick_primary(files, strategy: str):
@@ -1298,9 +1315,9 @@ def trash(
     ctx: typer.Context,
     identifier: str = typer.Argument(..., help="curator_id or path."),
     reason: str = typer.Option("manual", "--reason", "-r"),
-    apply: bool = typer.Option(False, "--apply", help="Actually send to OS trash."),
+    apply: bool = typer.Option(False, "--apply", help="Actually move to the holding folder."),
 ):
-    """Send a file to the OS trash (snapshots metadata for restore)."""
+    """Move a file to the holding folder (snapshots its metadata first)."""
     rt: CuratorRuntime = ctx.obj
     file = _resolve_file(rt, identifier)
     if file is None:
@@ -1317,8 +1334,6 @@ def trash(
 
     try:
         record = rt.trash.send_to_trash(file.curator_id, reason=reason, actor="cli.trash")
-    except Send2TrashUnavailableError as e:
-        raise _err_exit(rt, str(e))
     except TrashVetoed as e:
         raise _err_exit(rt, str(e))
     except TrashError as e:
@@ -1634,16 +1649,11 @@ def doctor(ctx: typer.Context):
         except ImportError:
             console.print("  ppdeep:    [yellow]missing[/] (fuzzy hashing disabled)")
 
-    try:
-        from curator._vendored import send2trash  # noqa: F401
-        console.print("  send2trash: [green]vendored[/]")
-    except ImportError:
-        try:
-            import send2trash  # noqa: F401
-            console.print("  send2trash: [green]installed[/] (PyPI)")
-        except ImportError:
-            console.print("  send2trash: [red]missing[/] (trash will refuse)")
-            issues.append("send2trash not available")
+    retire = rt.cleanup.retire
+    if retire.tool_path and retire.holding_root and retire.base:
+        console.print(f"  removal:   [green]holding folder[/] {retire.holding_root}")
+    else:
+        console.print("  removal:   [yellow]not set up[/] (nothing can be removed)")
 
     # Index stats
     n_files = rt.file_repo.count()
@@ -1903,6 +1913,10 @@ def organize(
 
     # v0.32: --enrich-mb wires a MusicBrainzClient into OrganizeService.
     if enrich_mb:
+        if not build_policy.NETWORK_FEATURES:
+            raise _err_exit(
+                rt, build_policy.OFF_MESSAGE.format(feature="MusicBrainz lookup"), code=2,
+            )
         if organize_type != "music":
             _err_console(rt).print(
                 "[red]--enrich-mb only applies with --type music[/]"
@@ -2397,28 +2411,33 @@ def _run_cleanup(
     *,
     report_factory,
     apply_flag: bool,
-    use_trash: bool = True,
+    no_trash: bool = False,
 ) -> None:
     """Shared driver for the three cleanup subcommands.
 
     Builds the :class:`CleanupReport` via ``report_factory()``, prints
     it (or its JSON), and optionally runs apply.
     """
+    if no_trash:
+        # Old scripts may still pass --no-trash; stop before doing anything.
+        raise _err_exit(rt, NO_PERMANENT_DELETE, code=2)
     report = report_factory()
     apply_report = None
     if apply_flag:
-        apply_report = rt.cleanup.apply(report, use_trash=use_trash)
+        apply_report = rt.cleanup.apply(report)
+    failed = apply_report is not None and apply_report.failed_count > 0
 
     if rt.json_output:
         out = {"plan": _cleanup_report_to_dict(report)}
         if apply_report is not None:
             out["apply"] = _cleanup_apply_to_dict(apply_report)
         typer.echo(json.dumps(out, indent=2, default=str))
-        return
-
-    _render_cleanup_report(rt, report)
-    if apply_report is not None:
-        _render_cleanup_apply(rt, apply_report)
+    else:
+        _render_cleanup_report(rt, report)
+        if apply_report is not None:
+            _render_cleanup_apply(rt, apply_report)
+    if failed:
+        raise typer.Exit(code=1)
 
 
 @cleanup_app.command("empty-dirs")
@@ -2427,7 +2446,7 @@ def cleanup_empty_dirs(
     root: Path = typer.Argument(..., help="Directory to walk."),
     apply: bool = typer.Option(
         False, "--apply",
-        help="Actually rmdir the empty directories. Default is plan-only.",
+        help="Move the empty directories to holding. Default is plan-only.",
     ),
     strict: bool = typer.Option(
         False, "--strict",
@@ -2440,9 +2459,9 @@ def cleanup_empty_dirs(
     (Thumbs.db, .DS_Store, desktop.ini, etc.) are also flagged as
     effectively empty. Pass ``--strict`` for a zero-entry-only rule.
 
-    With ``--apply``, junk files inside are unlinked first, then the
-    directory is rmdir'd. The walk is bottom-up so directories that
-    become empty after their children are removed are also caught.
+    With ``--apply``, each directory is moved to the holding folder with
+    any junk files inside it. A directory that has gained other files
+    since the walk is left alone.
     """
     rt: CuratorRuntime = ctx.obj
     _run_cleanup(
@@ -2460,14 +2479,13 @@ def cleanup_broken_symlinks(
     root: Path = typer.Argument(..., help="Directory to walk."),
     apply: bool = typer.Option(
         False, "--apply",
-        help="Actually unlink the broken symlinks. Default is plan-only.",
+        help="Move the broken symlinks to holding. Default is plan-only.",
     ),
 ):
     """Find symlinks under ``root`` whose targets no longer exist.
 
     Catches both true symlinks and (on Windows) junctions. With
-    ``--apply``, ``Path.unlink`` is called on each — the link itself
-    is removed, the (nonexistent) target is unaffected.
+    ``--apply``, each link itself is moved to the holding folder.
     """
     rt: CuratorRuntime = ctx.obj
     _run_cleanup(
@@ -2483,18 +2501,15 @@ def cleanup_junk(
     root: Path = typer.Argument(..., help="Directory to walk."),
     apply: bool = typer.Option(
         False, "--apply",
-        help="Actually delete the junk files. Default is plan-only.",
+        help="Move the junk files to holding. Default is plan-only.",
     ),
-    no_trash: bool = typer.Option(
-        False, "--no-trash",
-        help="Permadelete instead of sending to Recycle Bin / Trash.",
-    ),
+    no_trash: bool = typer.Option(False, "--no-trash", hidden=True),
 ):
     """Find platform junk files (Thumbs.db, .DS_Store, desktop.ini, etc.).
 
     Uses a curated set of glob patterns matched against file basenames.
-    With ``--apply``, files go to the OS Recycle Bin / Trash by default
-    (recoverable). Pass ``--no-trash`` to permadelete.
+    With ``--apply``, files are moved to the holding folder. Nothing is
+    deleted.
 
     SafetyService is consulted on every target — REFUSE-tier paths
     (under OS_MANAGED registries) are skipped without touching the
@@ -2505,7 +2520,7 @@ def cleanup_junk(
         rt,
         report_factory=lambda: rt.cleanup.find_junk_files(root),
         apply_flag=apply,
-        use_trash=not no_trash,
+        no_trash=no_trash,
     )
 
 
@@ -2633,15 +2648,10 @@ def cleanup_duplicates(
     ),
     apply: bool = typer.Option(
         False, "--apply",
-        help="Actually delete the duplicates (keepers untouched). "
+        help="Move the duplicates to holding (keepers untouched). "
              "Default is plan-only.",
     ),
-    no_trash: bool = typer.Option(
-        False, "--no-trash",
-        help="Permadelete instead of sending to Recycle Bin / Trash. "
-             "NOT RECOMMENDED for duplicates -- the trash is your safety "
-             "net if dedup picks the wrong keeper.",
-    ),
+    no_trash: bool = typer.Option(False, "--no-trash", hidden=True),
 ):
     """Find duplicate files in the index and propose removing all but one.
 
@@ -2659,9 +2669,10 @@ def cleanup_duplicates(
     least-nested location wins (most-"intentional" location). Override
     with ``--keep-strategy`` and/or ``--keep-under``.
 
-    With ``--apply``, the duplicates (NOT the keepers) are sent to the
-    OS Recycle Bin / Trash via the same vendored send2trash used by
-    ``cleanup junk``. SafetyService is consulted on every target.
+    With ``--apply``, both files of each pair are read again; only an
+    identical copy (NOT the keeper) is moved to the holding folder, so
+    fuzzy matches are never removed. SafetyService is consulted on every
+    target.
     """
     rt: CuratorRuntime = ctx.obj
     _run_cleanup(
@@ -2675,7 +2686,7 @@ def cleanup_duplicates(
             similarity_threshold=similarity_threshold,
         ),
         apply_flag=apply,
-        use_trash=not no_trash,
+        no_trash=no_trash,
     )
 
 
@@ -2972,13 +2983,11 @@ def migrate_cmd(
         "skip", "--on-conflict",
         help="Destination-collision policy. 'skip' (default) preserves "
              "v1.2.0 behavior. 'fail' aborts the migration on the first "
-             "collision. 'overwrite-with-backup' renames existing dst "
-             "to <name>.curator-backup-<UTC-iso8601><ext> then proceeds. "
+             "collision. 'overwrite-with-backup' is no longer available "
+             "and skips the file. "
              "'rename-with-suffix' migrates to <name>.curator-N<ext> "
              "(N in [1, 9999]) instead. Cross-source collisions support "
-             "skip+fail; overwrite/rename modes degrade to skip with a "
-             "warning (no atomic-rename hook in the source plugin "
-             "contract yet). Phase 3 P2.",
+             "every mode. Phase 3 P2.",
     ),
     no_autostrip: bool = typer.Option(
         False, "--no-autostrip",
@@ -2999,7 +3008,7 @@ def migrate_cmd(
         help="--keep-source: dst created+verified, src untouched, index "
              "NOT updated. The next 'curator scan' picks up dst as a "
              "new file. Default --trash-source: index re-pointed + src "
-             "sent to OS trash. Phase 2.",
+             "moved to the holding folder. Phase 2.",
     ),
     include_caution: bool = typer.Option(
         False, "--include-caution",
@@ -5164,7 +5173,10 @@ def audit_export_cmd(
                 rt,
                 f"refusing to write to a .db file: {out_path}. Use a .jsonl, .csv, or .txt extension.",
             )
-        out_handle = open(out_path, "w", encoding="utf-8", newline="")
+        try:
+            out_handle = open(out_path, "x", encoding="utf-8", newline="")
+        except FileExistsError:
+            raise _err_exit(rt, f"{out_path} already exists; choose a new name.")
 
     try:
         if fmt == "jsonl":

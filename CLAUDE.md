@@ -421,6 +421,17 @@ Together these three lessons describe **three orthogonal false-positive-green-li
 - #100: the candidate doctrine amendment for CI-green-as-ship-gate is deferred to Jake's call. Code surfaces, Jake decides.
 - #93 and #107: same week, same shape, different layers. Three soak-period bugfixes in two weeks have surfaced three orthogonal apex-accuracy false-positive modes. The soak period is doing exactly what it's designed to do.
 
+### 27. A red test proves nothing until you read why it is red (Lesson #109)
+
+When new tests are run against the old code to show they catch the old behavior, list the failure messages, not the count. About 17 of the first 56 failures in the removal work were crashes in the tests' own setup. Each failure should name the old behavior (a file gone, a file replaced, a call made). Count `ModuleNotFoundError` failures separately: they only show that the feature is new.
+
+### 28. Removal and overwriting (standing rules)
+
+- Only `services/retire.py` takes a file away, and only `services/scratch.py` erases anything, limited to temporary files made in the same run. `tests/acceptance` scans the source for any other removal call.
+- Never add a fallback for a refused removal, and never replace an existing file.
+- Features turned off in `build_policy.py` stay constants. Do not add a setting for them.
+- This repository is public: no real protected names, private paths or project contract text.
+
 ---
 
 ## Repo layout
@@ -434,7 +445,7 @@ src/curator/
 ├── cli/            ← Click-based CLI
 ├── gui/            ← PySide6 GUI (v1.6+)
 ├── mcp/            ← MCP server for Claude Desktop integration
-└── _vendored/      ← send2trash, etc.
+└── _vendored/      ← ppdeep
 
 tests/
 ├── unit/           ← Fast, isolated. test_migration_*.py are the active arc.

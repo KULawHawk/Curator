@@ -53,6 +53,8 @@ from curator._compat.datetime import utcnow_naive
 from enum import Enum
 from pathlib import Path
 
+from curator.services.scratch import NewFile
+
 
 # ---------------------------------------------------------------------------
 # Data shapes
@@ -187,7 +189,7 @@ class MetadataStripper:
 
         Unknown extensions are passthrough-copied. Failures produce a
         StripResult with outcome=FAILED and destination=None; nothing
-        is written.
+        is written. ``dst`` must not exist: a file there is never replaced.
         """
         src_p = Path(src)
         dst_p = Path(dst)
@@ -200,15 +202,20 @@ class MetadataStripper:
             )
 
         ext = src_p.suffix.lower()
+        if ext in _IMAGE_EXTS:
+            strip = self._strip_image
+        elif ext in _DOCX_EXTS:
+            strip = self._strip_docx
+        elif ext in _PDF_EXTS:
+            strip = self._strip_pdf
+        else:  # unknown type: byte-copy
+            strip = self._passthrough
         try:
-            if ext in _IMAGE_EXTS:
-                return self._strip_image(src_p, dst_p)
-            if ext in _DOCX_EXTS:
-                return self._strip_docx(src_p, dst_p)
-            if ext in _PDF_EXTS:
-                return self._strip_pdf(src_p, dst_p)
-            # Unknown type: passthrough byte-copy.
-            return self._passthrough(src_p, dst_p)
+            with NewFile(dst_p) as new:
+                result = strip(src_p, new.path)
+                new.publish()  # refuses if dst_p already exists
+            result.destination = str(dst_p)
+            return result
         except Exception as e:  # noqa: BLE001 -- boundary catch
             return StripResult(
                 source=str(src_p),

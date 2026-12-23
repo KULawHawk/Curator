@@ -6,6 +6,41 @@ versioning where reasonable.
 
 ---
 
+## [Unreleased] — Nothing is deleted, nothing is overwritten
+
+**Trimmed ceremony.** Work in progress on the `fix/callimachus-contract` branch.
+
+### Removal
+
+- Every removal now goes through one door, `services/retire.py`. It runs an external `safe_retire` tool (approved by SHA-256, checked before every call) that moves the item to a holding folder on the same drive and writes a ledger line. If the tool is missing, changed, refuses or fails, nothing else is tried.
+- Until `[retire]` in `curator.toml` names the tool, the holding folder and the base folder, every removal is refused.
+- `--no-trash` and both "hard delete" paths in the window are gone. Old scripts that pass `--no-trash` stop with an error.
+- Duplicates are compared again by SHA-256 just before removal, so fuzzy matches and files edited since the scan are left alone. This covers `cleanup duplicates` and `group --apply`.
+- The bundled `send2trash` is removed. Google Drive deletes are refused.
+- `cleanup` and `group --apply` now exit 1 if any item was left undone. `group --apply` used to print "trashed" before trying.
+
+### Overwriting
+
+- Copies are built in a private folder, checked by xxhash and SHA-256, then published under a name that must still be free. A file that appears mid-copy is never replaced or deleted.
+- `--on-conflict overwrite-with-backup` is off and skips the file.
+- Metadata stripping writes `<name>.stripped<ext>` beside the copy. **The unstripped copy stays at the destination.**
+- Organize, revert, restore, clean export and audit export refuse a name that is taken. Organize no longer moves between drives; use `curator migrate`.
+- An unreadable staging list is kept under a new name. It used to be written over.
+
+### Off in this build
+
+- Google Drive, the MusicBrainz lookup and `curator-mcp` are off, as constants in `build_policy.py`. No setting turns them on.
+
+### Fixed
+
+- `mcp` is pinned below 2, which removed the module `curator-mcp` uses.
+
+### Lesson captured
+
+**#109 — A test that fails on the old code has proved nothing until you read why it failed.** The acceptance tests for this work were run on the unmodified code first, where they were supposed to fail. 56 of 60 did, and that looked right. About 17 of those had crashed on mistakes in the tests' own setup (a wrong argument name, a wrong attribute), so they would have "failed" against correct code too. A red result has the same false-signal problem as a green one (#93, #107, #108).
+
+**How to apply:** when running new tests against old code, list the failure messages, not the count. Each one should name the old behavior: a file gone, a file replaced, a call made. Report failures caused by a missing feature (`ModuleNotFoundError`) separately, because they do not show the old behavior was wrong.
+
 ## [2.0.0-rc3] — 2026-05-24 — RC soak bugfix: CI test collection regression (`ModuleNotFoundError: No module named 'tests'`)
 
 **Trimmed ceremony.** Second soak-period ship. A *CI-only* regression — invisible to every local coverage measurement that produced the v2.0 apex-accuracy headline numbers — surfaced when the v2.0.0-rc1 / rc2 stamps finally got attention. The fix is a single line of pytest config; the lessons are larger.

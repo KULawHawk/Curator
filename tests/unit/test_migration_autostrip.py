@@ -38,6 +38,7 @@ from curator.services.migration import (
     MigrationOutcome,
     MigrationPlan,
 )
+from curator.services.retire import RetireError
 from curator.services.safety import SafetyLevel
 
 from tests.unit.test_migration_plan_apply import (
@@ -139,8 +140,7 @@ class TestAutoStripMetadata:
         assert len(stripper.calls) == 0
         assert len(audit.entries) == 0
 
-    def test_stripped_outcome_replaces_dst_and_audits(self, tmp_path):
-        # Lines 891-909: STRIPPED outcome → atomic replace + audit_stripped.
+    def test_stripped_outcome_adds_a_file_and_audits(self, tmp_path):
         audit = StubAuditRepository()
         svc = make_service(audit=audit)
         stripper = StubMetadataStripper()  # default: STRIPPED with tmp created
@@ -150,9 +150,10 @@ class TestAutoStripMetadata:
 
         svc._auto_strip_metadata(move)
 
-        # dst was replaced with stripped content
-        assert Path(move.dst_path).read_bytes() == b"stripped content"
-        assert Path(move.dst_path).read_bytes() != original_dst_bytes
+        # The clean version is a new file; dst itself is unchanged.
+        dst = Path(move.dst_path)
+        assert dst.with_name("out.stripped.txt").read_bytes() == b"stripped content"
+        assert dst.read_bytes() == original_dst_bytes
         # Audit emitted
         strip_audits = [
             e for e in audit.entries
@@ -307,7 +308,7 @@ class TestAutoStripMetadata:
         ]
         assert len(fail_audits) == 1
 
-    def test_strip_raises_defensive_cleanup_and_audit(
+    def test_strip_raises_is_audited(
         self, tmp_path,
     ):
         # Lines 929-948: strip_file raises any exception → cleanup tmp,
@@ -320,16 +321,8 @@ class TestAutoStripMetadata:
         svc.metadata_stripper = stripper
         move = _make_move_with_file(tmp_path)
 
-        # Pre-create the tmp file so cleanup branch fires
-        tmp_p = Path(move.dst_path).with_suffix(
-            Path(move.dst_path).suffix + ".curator_autostrip"
-        )
-        tmp_p.write_bytes(b"partial")
-
         svc._auto_strip_metadata(move)  # should not raise
 
-        # Tmp cleaned up
-        assert not tmp_p.exists()
         # Failure audit emitted
         fail_audits = [
             e for e in audit.entries
@@ -400,8 +393,8 @@ class TestAutoStripMetadata:
 
         svc._auto_strip_metadata(move)  # must not raise
 
-        # The tmp replace happened (stripped content written to dst)
-        assert Path(move.dst_path).read_bytes() == b"stripped content"
+        clean = Path(move.dst_path).with_name("out.stripped.txt")
+        assert clean.read_bytes() == b"stripped content"
         # Stripper was invoked exactly once
         assert len(stripper.calls) == 1
 
@@ -645,11 +638,10 @@ class TestUpdateIndexVanished:
 
 
 class TestTrashSourceException:
-    def test_send2trash_raises_appends_error_outcome_unchanged(
+    def test_refusal_appends_error_outcome_unchanged(
         self, monkeypatch, tmp_path,
     ):
-        # Lines 1486-1491: send2trash raises → caught, error appended,
-        # move.outcome stays whatever it was (best-effort discipline).
+        # The door refuses → error appended, move.outcome stays whatever it was (best-effort discipline).
         svc = make_service()
         src = tmp_path / "src.txt"
         src.write_bytes(b"data")
@@ -662,23 +654,16 @@ class TestTrashSourceException:
             outcome=MigrationOutcome.MOVED,  # already set
         )
 
-        # Monkeypatch the send2trash module reference inside the import
-        # within _trash_source. The function does a local import, so
-        # we need to patch the vendored module's send2trash function.
-        from curator._vendored import send2trash as send2trash_module
+        def refuse(path, *, why, cost):
+            raise RetireError("holding folder is full")
 
-        def boom_send2trash(path):
-            raise RuntimeError("trash bin full")
-
-        monkeypatch.setattr(send2trash_module, "send2trash", boom_send2trash)
+        monkeypatch.setattr(svc.retire, "retire", refuse)
         svc._trash_source(src, move)
 
         # Outcome unchanged
         assert move.outcome == MigrationOutcome.MOVED
         # Error appended
-        assert "trash failed" in (move.error or "")
-        assert "RuntimeError" in (move.error or "")
-        assert "trash bin full" in (move.error or "")
+        assert "not confirmed held: holding folder is full" in (move.error or "")
 
 
 # ===========================================================================
