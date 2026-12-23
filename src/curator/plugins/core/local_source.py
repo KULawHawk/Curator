@@ -179,7 +179,7 @@ class Plugin:
             except FileNotFoundError:
                 continue  # gone since it was listed, or a link to nothing
             except OSError as e:
-                problems.note("a file's details could not be read", where=path, error=e)
+                problems.note(problems.DETAILS, where=path, error=e)
                 continue
             if not S_ISREG(stat.st_mode):
                 continue
@@ -206,13 +206,10 @@ class Plugin:
     ) -> bytes | None:
         if not self._owns(source_id):
             return None
-        try:
-            guard.current().require(file_id)
-            with open(file_id, "rb") as f:
-                f.seek(offset)
-                return f.read(length)
-        except OSError:
-            return None
+        guard.current().require(file_id)
+        with open(file_id, "rb") as f:
+            f.seek(offset)
+            return f.read(length)
 
     @hookimpl
     def curator_source_stat(self, source_id: str, file_id: str) -> FileStat | None:
@@ -222,8 +219,8 @@ class Plugin:
         try:
             guard.current().refuse(path)
             return _stat_to_file_stat(file_id, path.stat())
-        except OSError:
-            return None
+        except FileNotFoundError:
+            return None  # any other error is not the same as "gone"
 
     # ---- mutations ----
 

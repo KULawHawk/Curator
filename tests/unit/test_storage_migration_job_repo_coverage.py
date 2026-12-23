@@ -18,6 +18,8 @@ from datetime import datetime
 from unittest import mock
 from uuid import uuid4
 
+import pytest
+
 from curator._compat.datetime import utcnow_naive
 from curator.models import FileEntity
 from curator.models.migration import MigrationJob, MigrationProgress
@@ -97,11 +99,10 @@ class _ExecuteRaisingConn:
 
 
 class TestNextPendingProgressAlreadyInTransaction:
-    def test_begin_immediate_exception_is_swallowed(
+    def test_without_the_lock_no_file_is_claimed(
         self, repos, local_source, monkeypatch,
     ):
-        """Lines 266-269: BEGIN IMMEDIATE raises if already in tx;
-        the except clause swallows it and proceeds."""
+        """If the index stays locked, two workers could claim the same file."""
         job = _mk_job()
         repos.migration_jobs.insert_job(job)
         f = _file_for(repos, "local", "/src/a")
@@ -117,9 +118,12 @@ class TestNextPendingProgressAlreadyInTransaction:
         wrapped = _ExecuteRaisingConn(real_conn)
         monkeypatch.setattr(real_db, "conn", lambda: wrapped)
 
-        # The method should still succeed despite BEGIN IMMEDIATE raising
-        claimed = repos.migration_jobs.next_pending_progress(job.job_id)
-        assert claimed is not None
+        with pytest.raises(RuntimeError):
+            repos.migration_jobs.next_pending_progress(job.job_id)
+        monkeypatch.undo()
+        with real_conn:  # already inside a transaction, which has the lock
+            real_conn.execute("BEGIN IMMEDIATE")
+            claimed = repos.migration_jobs.next_pending_progress(job.job_id)
         assert claimed.curator_id == f.curator_id
 
 

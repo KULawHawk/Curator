@@ -11,6 +11,8 @@ from collections import Counter
 
 from loguru import logger
 
+FOLDER = "a folder could not be listed"
+DETAILS = "a file's details could not be read"
 NOT_LOGGED = "an action was done but not written in the log"
 NOT_INDEXED = "an action was done but the index still shows the old place"
 NOT_HELD = "an original was not confirmed held after its copy was made"
@@ -28,6 +30,12 @@ def note(what: str, *, where: object = None, error: object = None, count: int = 
         return
     _found[what] += count
     logger.warning("{w}: {p} ({e})", w=what, p=where, e=error)
+
+
+def unless_gone(what: str, where: object, error: OSError) -> None:
+    """:func:`note`, except for something that is simply no longer there."""
+    if not isinstance(error, FileNotFoundError):
+        note(what, where=where, error=error)
 
 
 def found() -> dict[str, int]:

@@ -30,6 +30,7 @@ from loguru import logger
 from curator.models.bundle import BundleEntity, BundleMembership
 from curator.models.file import FileEntity
 from curator.models.results import BundleProposal
+from curator.services import problems
 from curator.storage.repositories.bundle_repo import BundleRepository
 from curator.storage.repositories.file_repo import FileRepository
 
@@ -226,12 +227,10 @@ class BundleService:
                     source_id=f.source_id, file_id=f.source_path,
                 )
                 stat = next((s for s in stat_results if s is not None), None)
-            except Exception as e:  # pragma: no cover — defensive
-                logger.warning(
-                    "source.stat failed for {p}: {e}",
-                    p=f.source_path, e=e,
-                )
-                stat = None
+            except Exception as e:  # noqa: BLE001 -- unreadable is not missing
+                problems.note(problems.DETAILS, where=f.source_path, error=e)
+                result.setdefault("unreadable", []).append(str(membership.curator_id))
+                continue
 
             if stat is not None:
                 result["reachable"] += 1

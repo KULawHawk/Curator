@@ -635,8 +635,7 @@ class TestFindHandleHoldersBody:
 
         monkeypatch.setattr(psutil, "process_iter", fake_iter)
 
-    def test_target_resolve_oserror_returns_empty(self, monkeypatch, tmp_path):
-        # If path.resolve() raises OSError, function returns [] before iter.
+    def test_target_resolve_oserror_is_raised(self, monkeypatch, tmp_path):
         target = tmp_path / "x.txt"
         target.write_text("")
 
@@ -652,7 +651,8 @@ class TestFindHandleHoldersBody:
             return orig_resolve(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "resolve", selective_resolve)
-        assert find_handle_holders(target) == []
+        with pytest.raises(OSError):
+            find_handle_holders(target)
 
     def test_detects_holder_when_path_matches(self, monkeypatch, tmp_path):
         target = tmp_path / "held.bin"

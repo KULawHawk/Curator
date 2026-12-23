@@ -701,13 +701,13 @@ class OrganizeService:
                 existing = json.loads(manifest_path.read_text(encoding="utf-8"))
                 if not isinstance(existing, list):
                     existing = []
-            except (OSError, json.JSONDecodeError):
+            except (OSError, json.JSONDecodeError) as e:
                 aside = manifest_path.with_name(
                     f"{STAGE_MANIFEST_NAME}.unreadable-{utcnow_naive():%Y%m%dT%H%M%S%f}"
                 )
-                logger.warning(
-                    "manifest at {p} is unreadable; keeping it as {a}",
-                    p=manifest_path, a=aside.name,
+                problems.note(
+                    "an unreadable undo list was set aside; it cannot undo earlier moves",
+                    where=aside, error=e,
                 )
                 existing = []
 

@@ -66,3 +66,20 @@ def test_a_job_made_earlier_is_refused_too():
     service.migration_jobs = Jobs()
     with pytest.raises(StepFailed, match="shared"):
         service.run_job(uuid4())
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_no_job_is_saved_for_a_shared_destination(enabled):
+    from curator.models.source import SourceConfig
+    from curator.services.migration import MigrationPlan
+    from curator.services.problems import StepFailed
+    from tests.unit.test_migration_plan_apply import StubSourceRepository, make_service
+    out = SourceConfig(source_id="out", source_type="local", display_name="o",
+                       share_visibility="team", enabled=enabled)
+    service = make_service(source_repo=StubSourceRepository(sources={"out": out}))
+    service.migration_jobs = object()  # any use of it would fail
+    plan = MigrationPlan(src_source_id="in", src_root="/a", dst_source_id="out", dst_root="/b")
+    with pytest.raises(StepFailed, match="shared"):
+        service.create_job(plan)
+    with pytest.raises(StepFailed, match="shared"):
+        service.apply(plan)

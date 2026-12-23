@@ -329,8 +329,7 @@ class Guard:
             return rule is None
 
         def unreadable(e: OSError) -> None:
-            if not isinstance(e, FileNotFoundError):  # one that has just gone is not an error
-                problems.note("a folder could not be listed", where=e.filename, error=e)
+            problems.unless_gone(problems.FOLDER, e.filename, e)
 
         for folder, dirs, files in os.walk(root, onerror=unreadable):
             total = len(dirs) + len(files)

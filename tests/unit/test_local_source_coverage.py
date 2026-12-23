@@ -165,13 +165,13 @@ def test_read_bytes_returns_none_for_non_owned_source():
     ) is None
 
 
-def test_read_bytes_returns_none_on_oserror(tmp_path):
-    # Lines 201-202: open() raises OSError → return None.
+def test_read_bytes_says_why_it_failed(tmp_path):
     plugin = Plugin()
     missing = tmp_path / "missing.bin"
-    assert plugin.curator_source_read_bytes(
-        source_id="local", file_id=str(missing), offset=0, length=10,
-    ) is None
+    with pytest.raises(FileNotFoundError):
+        plugin.curator_source_read_bytes(
+            source_id="local", file_id=str(missing), offset=0, length=10,
+        )
 
 
 def test_read_bytes_reads_partial_file(tmp_path):

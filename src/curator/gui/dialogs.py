@@ -2769,17 +2769,12 @@ class SourceAddDialog(QDialog):
         row_visibility.addWidget(QLabel("Share visibility:"))
         self._cb_share_visibility = QComboBox()
         self._cb_share_visibility.addItem("private (default)", "private")
-        self._cb_share_visibility.addItem("team", "team")
+        self._cb_share_visibility.addItem("team (moves into it are off)", "team")
         self._cb_share_visibility.addItem("public (moves into it are off)", "public")
         self._cb_share_visibility.setToolTip(
-            "Controls metadata-stripping behavior on migrations TO this source.\n\n"
-            "  - private (default): no auto-strip; legacy behavior\n"
-            "  - team: no auto-strip\n"
-            "  - public: when files are migrated TO this source, EXIF/docProps/\n"
-            "    PDF metadata is automatically stripped to prevent accidental\n"
-            "    PII leakage (v1.7.29 T-B07).\n\n"
-            "Override per-migration with the 'Keep metadata' checkbox in the\n"
-            "Tier Scan dialog (v1.7.35 --no-autostrip).\n\n"
+            "Who can see this source.\n\n"
+            "Curator does not move or copy anything into a team or public\n"
+            "source. Use 'curator export-clean' to make cleaned copies there.\n\n"
             "CLI equivalent: --share-visibility on 'curator sources config'."
         )
         row_visibility.addWidget(self._cb_share_visibility)

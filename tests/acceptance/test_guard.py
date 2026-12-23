@@ -399,9 +399,9 @@ def test_a_clean_folder_can_be_held(tree, door):
 def test_local_files_plugin_refuses(tree):
     from curator.plugins.core.local_source import Plugin
     p, bad = Plugin(), str(tree / "xyzzy.jpg")
-    assert p.curator_source_read_bytes("local", bad, 0, 9) is None
-    assert p.curator_source_stat("local", bad) is None
     for call in (
+        lambda: p.curator_source_read_bytes("local", bad, 0, 9),
+        lambda: p.curator_source_stat("local", bad),
         lambda: p.curator_source_move("local", bad, str(tree / "n")),
         lambda: p.curator_source_rename("local", str(tree / "ok.txt"), "xyzzy.txt"),
         lambda: p.curator_source_write("local", str(tree), "plugh.txt", b"x"),

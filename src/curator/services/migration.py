@@ -1865,9 +1865,9 @@ class MigrationService:
             return None
         try:
             results = hook(**kwargs)
-        except FileExistsError:
-            # Caller-significant: cross-source collision (write hook
-            # raised because dst already exists with overwrite=False).
+        except (OSError, guard.GuardError):
+            # The caller must see these: FileExistsError is a collision, any
+            # other says why a read or write failed.
             raise
         except Exception as e:  # noqa: BLE001 -- defensive
             logger.warning(
@@ -1883,31 +1883,50 @@ class MigrationService:
     ) -> bytes | None:
         """Read a complete file's bytes via ``curator_source_read_bytes``.
 
-        Loops in 64KB chunks until the plugin returns ``None`` or empty
-        bytes (EOF). Returns ``None`` if no plugin owns this source_id
-        (i.e. the very first chunk request returned ``None``).
+        Reads until the source hands back nothing, then checks the total
+        against the size the source reports. A short piece is not the end of a
+        file, and a source that stops early must not pass off part of a file
+        as all of it: the original is taken away after a move.
+
+        Returns ``None`` if no plugin owns this source_id (the very first
+        request returned ``None``). Raises :class:`OSError` for anything less
+        than the whole file.
         """
-        chunks: list[bytes] = []
-        offset = 0
+        data = bytearray()
         while True:
             chunk = self._hook_first_result(
                 "curator_source_read_bytes",
                 source_id=source_id, file_id=file_id,
-                offset=offset, length=_HASH_CHUNK_SIZE,
+                offset=len(data), length=_HASH_CHUNK_SIZE,
             )
             if chunk is None:
-                if offset == 0:
+                if not data:
                     return None  # no plugin owned this source_id
-                # The end of a file is b"". None here is a read that broke, and
-                # stopping would pass off part of the file as all of it.
-                raise OSError(f"reading stopped at byte {offset}")
+                raise OSError(f"reading stopped at byte {len(data)}")
             if not chunk:
-                break  # empty bytes = EOF
-            chunks.append(chunk)
-            if len(chunk) < _HASH_CHUNK_SIZE:
-                break  # short read = last chunk
-            offset += len(chunk)
-        return b"".join(chunks)
+                break
+            data += chunk
+        stat = self._hook_first_result(
+            "curator_source_stat", source_id=source_id, file_id=file_id,
+        )
+        if stat is None:
+            raise OSError("the size could not be confirmed")
+        if len(data) != stat.size:
+            raise OSError(f"read {len(data)} of {stat.size} bytes")
+        return bytes(data)
+
+    def _hold_unchecked_copy(self, source_id: str, file_id: str) -> None:
+        """Take away a copy this run made but could not vouch for. If it
+        stayed, the next run would take it for a finished one."""
+        left = "an unchecked copy is still at the destination"
+        try:
+            if not self._hook_first_result(
+                "curator_source_delete",
+                source_id=source_id, file_id=file_id, to_trash=True,
+            ):
+                problems.note(left, where=file_id)
+        except Exception as e:  # noqa: BLE001 -- the first error is the one to raise
+            problems.note(left, where=file_id, error=e)
 
     @retry_transient_errors
     def _cross_source_transfer(
@@ -1931,7 +1950,8 @@ class MigrationService:
         implement ``curator_source_read_bytes`` and the destination
         implements ``curator_source_write``.
 
-        On ``HASH_MISMATCH``: the new copy is held (best-effort), src untouched.
+        On ``HASH_MISMATCH``, or if the copy could not be checked: the new copy
+        is held, src untouched. A copy that could not be held is reported.
         On ``SKIPPED_COLLISION``: dst already existed, nothing written.
         Any other unexpected condition raises -- caller turns that into
         ``MigrationOutcome.FAILED`` with an error message.
@@ -1978,56 +1998,40 @@ class MigrationService:
             )
         actual_dst_file_id = write_result.file_id
 
-        # Step 4-5: verify by re-reading the dst back through the hook
+        # Step 4-5: re-read the copy through the hook. SHA-256 is compared every
+        # time, because the source is taken away afterwards; ``verify_hash``
+        # adds the index's xxhash check, as for moves within one source.
         verified_hash: str | None = None
-        if verify_hash:
-            dst_bytes_back = self._read_bytes_via_hook(
-                dst_source_id, actual_dst_file_id,
-            )
-            if dst_bytes_back is None:
-                # Can't verify -- hold the copy just made, propagate as FAILED
-                self._hook_first_result(
-                    "curator_source_delete",
-                    source_id=dst_source_id,
-                    file_id=actual_dst_file_id,
-                    to_trash=True,
-                )
+        try:
+            copy = self._read_bytes_via_hook(dst_source_id, actual_dst_file_id)
+            if copy is None:
                 raise RuntimeError(
                     f"cross-source verify failed: couldn't re-read dst "
                     f"{dst_source_id}/{actual_dst_file_id}"
                 )
-            verified_hash = xxhash.xxh3_128(dst_bytes_back).hexdigest()
-            if (
-                verified_hash != computed_src_hash
-                or hashlib.sha256(dst_bytes_back).digest()
-                != hashlib.sha256(src_bytes).digest()
-            ):
-                # Mismatch: hold the copy just made, return HASH_MISMATCH
-                self._hook_first_result(
-                    "curator_source_delete",
+            same = hashlib.sha256(copy).digest() == hashlib.sha256(src_bytes).digest()
+            if verify_hash or not same:
+                verified_hash = xxhash.xxh3_128(copy).hexdigest()
+            if same and verify_hash:
+                same = verified_hash == computed_src_hash
+            if same:
+                # Step 6: ``curator_source_write_post`` (v1.1.1+) lets plugins
+                # like ``curatorplug-atrium-safety`` check the copy themselves
+                # and refuse it by raising (e.g. ``ComplianceError``).
+                self._invoke_post_write_hook(
                     source_id=dst_source_id,
                     file_id=actual_dst_file_id,
-                    to_trash=True,
+                    src_xxhash=computed_src_hash,
+                    written_bytes_len=len(src_bytes),
                 )
-                return (
-                    MigrationOutcome.HASH_MISMATCH,
-                    actual_dst_file_id, verified_hash,
-                )
-
-        # Step 6: post-write notification (v1.1.1+).
-        # The bytes are written, hash-verified (if requested), and
-        # we're about to return success. Fire ``curator_source_write_post``
-        # so plugins like ``curatorplug-atrium-safety`` can perform an
-        # INDEPENDENT verification by re-reading dst and comparing hashes
-        # themselves. If a safety plugin raises here (e.g.
-        # ``ComplianceError``), the exception propagates and the caller
-        # turns it into ``MigrationOutcome.FAILED``.
-        self._invoke_post_write_hook(
-            source_id=dst_source_id,
-            file_id=actual_dst_file_id,
-            src_xxhash=computed_src_hash,
-            written_bytes_len=len(src_bytes),
-        )
+        except Exception:
+            self._hold_unchecked_copy(dst_source_id, actual_dst_file_id)
+            raise
+        if not same:
+            self._hold_unchecked_copy(dst_source_id, actual_dst_file_id)
+            return (
+                MigrationOutcome.HASH_MISMATCH, actual_dst_file_id, verified_hash,
+            )
 
         return (MigrationOutcome.MOVED, actual_dst_file_id, verified_hash)
 

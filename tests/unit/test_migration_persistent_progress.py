@@ -430,20 +430,18 @@ def _setup_pm_for_transfer(
     # The read hook is called twice in the happy path: once for src,
     # once for dst-verify. We supply BOTH sequences via a single FIFO
     # queue (src chunks first, then read-back chunks).
-    chunks: list[bytes | None] = []
-    if read_bytes_chunks is not None:
-        chunks.extend(read_bytes_chunks)
-    if read_back_chunks is not None:
-        chunks.extend(read_back_chunks)
-    chunk_iter = iter(chunks)
+    # Each file ends with b"", and its size is what was handed out.
+    files = iter([c for c in (read_bytes_chunks, read_back_chunks) if c is not None])
+    now = SimpleNamespace(chunks=iter(()), size=0)
 
-    def read_bytes(**kwargs):
-        try:
-            chunk = next(chunk_iter)
-        except StopIteration:
-            return [None]
-        return [chunk] if chunk is not None else [None]
+    def read_bytes(offset, **kwargs):
+        if offset == 0:
+            now.chunks, now.size = iter(next(files, read_bytes_chunks or [None])), 0
+        chunk = next(now.chunks, b"")
+        now.size += len(chunk or b"")
+        return [chunk]
     pm.set_hook("curator_source_read_bytes", read_bytes)
+    pm.set_hook("curator_source_stat", lambda **_: [SimpleNamespace(size=now.size)])
 
     def write(**kwargs):
         if write_raises is not None:
@@ -829,9 +827,7 @@ class TestReadBytesViaHook:
         result = svc._read_bytes_via_hook("unknown_source", "/x/y")
         assert result is None
 
-    def test_short_read_terminates_loop(self):
-        # Lines 2287-2288: a chunk shorter than _HASH_CHUNK_SIZE signals
-        # last chunk; loop exits with bytes joined.
+    def test_short_file(self):
         pm = _setup_pm_for_transfer(read_bytes_chunks=[b"short"])
         svc = make_service()
         svc.pm = pm
@@ -841,8 +837,6 @@ class TestReadBytesViaHook:
     def test_empty_bytes_signals_eof(self):
         # Lines 2284-2285: empty bytes mid-loop = EOF.
         from curator.services.migration import _HASH_CHUNK_SIZE
-        # First chunk is exactly _HASH_CHUNK_SIZE (does NOT exit via
-        # short-read); second chunk is empty (EOF).
         chunk = b"a" * _HASH_CHUNK_SIZE
         pm = _setup_pm_for_transfer(read_bytes_chunks=[chunk, b""])
         svc = make_service()

@@ -368,8 +368,9 @@ class HashPipeline:
     def _read_chunks(self, file: FileEntity) -> Iterator[bytes]:
         """Iterate over a file's bytes via ``curator_source_read_bytes``.
 
-        Emits chunks of ``self.chunk_size`` until EOF (or until the
-        source plugin returns a short read indicating end of file).
+        Emits chunks until ``file.size`` bytes have been read. A short piece is
+        not the end of the file; a file that ends early, or is longer than the
+        scan saw, raises, so no fingerprint is stored for part of a file.
         """
         offset = 0
         while True:
@@ -385,15 +386,13 @@ class HashPipeline:
                 raise RuntimeError(
                     f"No source plugin owns source_id={file.source_id!r}"
                 )
-            if not chunk:
-                # EOF
+            if chunk:
+                yield chunk
+                offset += len(chunk)
+            if offset == file.size:
                 return
-            yield chunk
-            offset += len(chunk)
-            if len(chunk) < self.chunk_size:
-                # Short read = EOF for the local source plugin (and most
-                # cloud sources too).
-                return
+            if not chunk or offset > file.size:
+                raise OSError(f"read {offset} bytes of a file listed as {file.size}")
 
     def _read_segment(self, file: FileEntity, offset: int, length: int) -> bytes:
         """Read a single segment via the source plugin."""

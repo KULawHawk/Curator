@@ -48,7 +48,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Callable
-from curator.services import guard
+from curator.services import guard, problems
 
 
 # ---------------------------------------------------------------------------
@@ -759,6 +759,7 @@ class PIIScanner:
                 raw = f.read(self.head_bytes)
             truncated = file_size > self.head_bytes
         except Exception as e:  # noqa: BLE001 -- best-effort
+            problems.note("a file could not be checked for personal data", where=p, error=e)
             return PIIScanReport(
                 source=str(p),
                 bytes_scanned=0, truncated=False,

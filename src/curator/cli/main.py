@@ -1670,6 +1670,7 @@ def watch(
                             )
                 except Exception as e:
                     err.print(f"[red]scan_paths failed: {e}[/]")
+                    problems.note("a changed file was not scanned", error=e)
                     # Don't exit — keep watching.
     except KeyboardInterrupt:
         if not rt.json_output:

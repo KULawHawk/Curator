@@ -52,7 +52,7 @@ from xml.etree import ElementTree as ET
 from loguru import logger
 
 from curator.services.music import sanitize_path_component
-from curator.services import guard
+from curator.services import guard, problems
 
 
 # ---------------------------------------------------------------------------
@@ -297,9 +297,7 @@ class DocumentService:
                 meta.created_at = datetime.fromtimestamp(stat_mtime)
                 meta.created_at_source = "mtime"
             except OSError as e:
-                logger.debug(
-                    "DocumentService: stat failed for {p}: {e}", p=p, e=e,
-                )
+                problems.unless_gone(problems.DETAILS, p, e)
 
         return meta
 

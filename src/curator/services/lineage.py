@@ -27,6 +27,7 @@ from uuid import UUID
 import pluggy
 from loguru import logger
 
+from curator.services import problems
 from curator.models.file import FileEntity
 from curator.models.lineage import LineageEdge, LineageKind
 from curator.storage.queries import FileQuery
@@ -267,8 +268,8 @@ class LineageService:
                 # Direct children only (not nested).
                 if Path(f.source_path).parent == Path(file.source_path).parent:
                     candidates[f.curator_id] = f
-        except Exception as e:  # pragma: no cover — defensive
-            logger.warning("parent-dir candidate query failed: {e}", e=e)
+        except Exception as e:  # noqa: BLE001
+            problems.note("links between files could not all be looked for", error=e)
 
         return list(candidates.values())
 

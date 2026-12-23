@@ -67,7 +67,16 @@ Four checks also failed in the unsafe direction, and now refuse:
 - A system-folder check that could not resolve a path answered "not a system folder".
 - A project-folder or link check that hit an error counted as "nothing found".
 
-`tests/acceptance/test_swallowed_errors.py` scans the source. Any handler near the guard, hashing, moves or the ledger that carries on silently must be listed there with a reason.
+Found by review:
+
+- **A short piece of a file is no longer taken for its end.** Copies between sources are read to the end and compared with the size the source reports. Fingerprints are checked against the size the scan saw, so none is stored for part of a file.
+- **A copy that could not be checked does not stay at the destination.** It goes to holding, and is reported if that fails. Before, the next run took it for a finished copy. Copies between sources are now always compared by SHA-256, also with `--no-verify-hash`.
+- A worker that cannot lock the index stops. It used to carry on, so two workers could take the same file.
+- Also reported now: a plugin that did not load, a log entry that was not saved, an undo list that was set aside, an open-file check that could not look into every program, and project folders that could not be read.
+- An unreadable bundle member is listed as unreadable, not missing.
+- The window shows a red `INCOMPLETE` button in its status bar until the list is opened.
+
+`tests/acceptance/test_swallowed_errors.py` scans the source, except the window and the parts that are off. Every handler that carries on silently must be listed there, with how many there are and a reason.
 
 ### Off in this build
 

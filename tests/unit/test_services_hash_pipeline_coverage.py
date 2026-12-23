@@ -297,8 +297,7 @@ class TestReadChunks:
         assert stats.bytes_read >= 100
         assert files[0].xxhash3_128 is not None
 
-    def test_empty_chunk_returns_eof(self):
-        """Line 365: empty chunk = EOF, returns cleanly."""
+    def test_a_file_that_ends_early_gets_no_hash(self):
         cache = MagicMock(spec=HashCacheRepository)
         cache.get_if_fresh.return_value = None
         cache.upsert.return_value = None
@@ -307,9 +306,9 @@ class TestReadChunks:
         pm = _make_pm_from_bytes({"/empty": b""})  # size mismatch
         pipeline = HashPipeline(pm, cache)
         f = _file("/empty", size=10)
-        files, _ = pipeline.process([f])
-        # Empty file still gets hashed (xxhash of empty = constant)
-        assert files[0].xxhash3_128 is not None
+        files, stats = pipeline.process([f])
+        assert files[0].xxhash3_128 is None and files[0].sha256 is None
+        assert stats.errors == 1
 
 
 # ---------------------------------------------------------------------------

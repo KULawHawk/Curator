@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from curator.services import problems
 from curator.gui.migrate_signals import MigrationProgressBridge
 from curator.gui.models import (
     AuditLogTableModel,
@@ -86,6 +87,21 @@ class CuratorMainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # UI construction
     # ------------------------------------------------------------------
+
+    def _check_problems(self) -> None:
+        count = sum(problems.found().values())
+        self._problems_button.setText(f"INCOMPLETE: {count} not done")
+        self._problems_button.setVisible(count > 0)
+
+    def _show_problems(self) -> None:
+        found = problems.found()
+        problems.reset()
+        self._check_problems()
+        QMessageBox.warning(
+            self, "Not everything was done",
+            "\n".join(f"{what} ({count})" for what, count in found.items())
+            + "\n\nThe log has the details.",
+        )
 
     def _build_ui(self) -> None:
         try:
@@ -228,6 +244,15 @@ class CuratorMainWindow(QMainWindow):
         # --- Status bar --------------------------------------------------
         sb = QStatusBar(self)
         self.setStatusBar(sb)
+        # What went wrong without stopping the work. Stays until it is read.
+        self._problems_button = QPushButton()
+        self._problems_button.setStyleSheet("color: #C62828; font-weight: bold;")
+        self._problems_button.clicked.connect(self._show_problems)
+        sb.addPermanentWidget(self._problems_button)
+        self._check_problems()
+        timer = QTimer(self)
+        timer.timeout.connect(self._check_problems)
+        timer.start(1000)
         self._status_db = QLabel()
         self._status_counts = QLabel()
         sb.addWidget(self._status_db, 1)
@@ -668,13 +693,7 @@ class CuratorMainWindow(QMainWindow):
                     on_progress=self._migrate_progress_bridge.progress_updated.emit,
                 )
             except Exception as e:  # noqa: BLE001 -- non-Qt thread boundary
-                # The failure surfaces in the GUI on next Refresh via
-                # the job's status field. Log here so it's not silent.
-                from loguru import logger
-                logger.warning(
-                    "MigrationService.run_job (GUI background) raised: {e}",
-                    e=e,
-                )
+                problems.note(f"a move job stopped: {e}", where=job_id, error=e)
 
         thread = threading.Thread(
             target=_runner,

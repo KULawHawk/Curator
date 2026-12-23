@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -282,3 +283,130 @@ def test_a_restore_reports_what_did_not_come_back(
     assert f.exists()
     assert set(problems.found()) == {
         "a follow-up step failed", "a bundle membership was not restored"}
+
+
+def test_a_bundle_member_that_cannot_be_read_is_not_missing():
+    from curator.services import problems
+    from tests.unit.test_bundle_service import (
+        StubFileRepository, StubPluginManager, make_file_entity, make_service,
+    )
+    f = make_file_entity()
+    pm = StubPluginManager()
+    pm.set_source_stat(broken)
+    service = make_service(file_repo=StubFileRepository(files=[f]), plugin_manager=pm)
+    bundle = service.create_manual(name="b", member_ids=[f.curator_id])
+    problems.reset()
+    result = service.cross_source_check(bundle.bundle_id)
+    assert result["missing"] == [] and result["unreadable"] == [str(f.curator_id)]
+    assert problems.DETAILS in problems.found()
+
+
+def test_only_a_file_that_is_gone_has_no_details(tree, monkeypatch):
+    from curator.plugins.core.local_source import Plugin
+    assert Plugin().curator_source_stat("local", str(tree / "gone")) is None
+    real = Path.stat
+
+    def stat(self, **kw):
+        if self.name == "one.txt":
+            raise PermissionError(13, "denied")
+        return real(self, **kw)
+    monkeypatch.setattr(Path, "stat", stat)
+    with pytest.raises(PermissionError):
+        Plugin().curator_source_stat("local", str(tree / "one.txt"))
+
+
+def test_an_unreadable_undo_list_is_reported(tmp_path):
+    from curator.services import organize, problems
+    from tests.unit.test_organize_stage import _build_plan_with_one_proposal, _build_service
+    src, stage = tmp_path / "from" / "z.mp3", tmp_path / "stage"
+    src.parent.mkdir()
+    src.write_bytes(b"z")
+    stage.mkdir()
+    (stage / organize.STAGE_MANIFEST_NAME).write_text("{half a rec")
+    problems.reset()
+    _build_service().stage(_build_plan_with_one_proposal(
+        src_file=src, target_root=tmp_path / "lib", proposed_relative="A/z.mp3"), stage_root=stage)
+    assert any("undo list was set aside" in p for p in problems.found())
+
+
+class Program:
+    info = {"name": "p", "pid": 1}
+
+    def __init__(self, answer):
+        self.answer = answer
+
+    def open_files(self):
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return [SimpleNamespace(path=p) for p in self.answer]
+
+
+@pytest.mark.parametrize("case", ["not installed", "denied", "odd path", "ended", "found"])
+def test_an_open_file_check_that_could_not_look(case, tree, monkeypatch):
+    import psutil
+
+    from curator.services import problems, safety
+    target = tree / "one.txt"
+    programs = {"denied": [Program(psutil.AccessDenied())], "odd path": [Program(["\0"])],
+                "ended": [Program(psutil.NoSuchProcess(1))],
+                "found": [Program(psutil.AccessDenied()), Program([str(target)])]}
+    monkeypatch.setattr(psutil, "process_iter", lambda _a: programs.get(case, []))
+    if case == "not installed":
+        monkeypatch.setattr(safety, "_psutil_available", lambda: False)
+    if case == "odd path":
+        real = Path.resolve
+
+        def resolve(self, **kw):
+            if "\0" in str(self):
+                raise OSError("odd")
+            return real(self, **kw)
+        monkeypatch.setattr(Path, "resolve", resolve)
+    problems.reset()
+    assert safety.find_handle_holders(target) == (["p"] if case == "found" else [])
+    assert (safety.UNSEEN in problems.found()) == (case not in ("ended", "found"))
+
+
+def test_plugins_that_do_not_load_are_reported(monkeypatch):
+    import pluggy
+
+    from curator.plugins import core, manager
+    from curator.services import problems
+    problems.reset()
+    pm = pluggy.PluginManager("curator")
+    monkeypatch.setattr(pm, "register", broken)
+    core.register_core_plugins(pm)
+    once = sum(problems.found().values())
+    assert once > 1
+    monkeypatch.setattr(pluggy.PluginManager, "load_setuptools_entrypoints", broken)
+    manager._create_plugin_manager()
+    assert sum(problems.found().values()) == once + 1
+
+
+def test_links_that_could_not_be_looked_for(run, tree, monkeypatch):
+    real = FileRepository.query
+
+    def query(self, q):
+        if q.source_path_starts_with:
+            raise RuntimeError("forced")
+        return real(self, q)
+    monkeypatch.setattr(FileRepository, "query", query)
+    not_success(run("scan", "local", tree))
+
+
+def test_the_window_shows_what_was_not_done(qtbot, monkeypatch):
+    from curator.gui import main_window
+    from curator.services import problems
+    from tests.unit.test_gui_main_window_part3_coverage import make_runtime_stub
+    problems.reset()
+    window = main_window.CuratorMainWindow(make_runtime_stub())
+    qtbot.addWidget(window)
+    button = window._problems_button
+    assert button.isHidden()
+    problems.note("a file was not moved", count=3)
+    qtbot.waitUntil(lambda: not button.isHidden(), timeout=3000)
+    assert "INCOMPLETE" in button.text() and "3" in button.text()
+    shown = []
+    monkeypatch.setattr(main_window.QMessageBox, "warning", lambda *a: shown.append(a[2]))
+    button.click()
+    assert "a file was not moved (3)" in shown[0]
+    assert button.isHidden() and problems.found() == {}
