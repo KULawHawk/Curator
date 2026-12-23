@@ -45,7 +45,7 @@ from curator.storage.repositories.audit_repo import AuditRepository
 from curator.storage.repositories.bundle_repo import BundleRepository
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.trash_repo import TrashRepository
-from curator.services import guard
+from curator.services import guard, problems
 from curator.services.retire import RetireError, RetireService
 from curator.services.scratch import rename_no_clobber
 
@@ -188,8 +188,8 @@ class TrashService:
         # Step 6: post-trash hook (notification only; no return value used)
         try:
             self.pm.hook.curator_post_trash(trash_record=record)
-        except Exception as e:  # pragma: no cover — defensive
-            logger.warning("post_trash hook raised: {e}", e=e)
+        except Exception as e:  # noqa: BLE001
+            problems.note("a follow-up step failed", where="post_trash", error=e)
 
         # Step 7: audit log
         self.audit.log(
@@ -289,11 +289,8 @@ class TrashService:
                         confidence=m.get("confidence", 1.0),
                     )
                 )
-            except Exception as e:  # pragma: no cover — defensive
-                logger.warning(
-                    "couldn't restore bundle membership {bid}: {e}",
-                    bid=m.get("bundle_id"), e=e,
-                )
+            except Exception as e:  # noqa: BLE001
+                problems.note("a bundle membership was not restored", where=m.get("bundle_id"), error=e)
 
         # Remove the trash record
         self.trash.delete(curator_id)
@@ -301,8 +298,8 @@ class TrashService:
         # Post-restore hook
         try:
             self.pm.hook.curator_post_restore(file=file)
-        except Exception as e:  # pragma: no cover
-            logger.warning("post_restore hook raised: {e}", e=e)
+        except Exception as e:  # noqa: BLE001
+            problems.note("a follow-up step failed", where="post_restore", error=e)
 
         # Audit
         self.audit.log(
@@ -343,9 +340,8 @@ class TrashService:
         """Run pre-trash hooks; return the first veto, or None."""
         try:
             results = self.pm.hook.curator_pre_trash(file=file, reason=reason)
-        except Exception as e:  # pragma: no cover — defensive
-            logger.warning("pre_trash hook raised: {e}", e=e)
-            return None
+        except Exception as e:  # noqa: BLE001 -- a check that broke has not said yes
+            return ConfirmationResult(allow=False, reason=f"a check failed: {e}", plugin="pre_trash")
         for r in results:
             if r is not None and not r.allow:
                 return r
@@ -360,9 +356,8 @@ class TrashService:
             results = self.pm.hook.curator_pre_restore(
                 trash_record=record, target_path=target_path
             )
-        except Exception as e:  # pragma: no cover
-            logger.warning("pre_restore hook raised: {e}", e=e)
-            return None
+        except Exception as e:  # noqa: BLE001
+            return ConfirmationResult(allow=False, reason=f"a check failed: {e}", plugin="pre_restore")
         for r in results:
             if r is not None and not r.allow:
                 return r

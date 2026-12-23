@@ -850,13 +850,11 @@ class TestReadBytesViaHook:
         result = svc._read_bytes_via_hook("local", "/x/y")
         assert result == chunk
 
-    def test_none_mid_loop_is_eof_returns_joined(self):
-        # Lines 2280-2283: chunk is None mid-loop (offset > 0) →
-        # `break` to return joined bytes.
+    def test_none_mid_loop_is_a_broken_read(self):
         from curator.services.migration import _HASH_CHUNK_SIZE
         chunk = b"b" * _HASH_CHUNK_SIZE
         pm = _setup_pm_for_transfer(read_bytes_chunks=[chunk, None])
         svc = make_service()
         svc.pm = pm
-        result = svc._read_bytes_via_hook("local", "/x/y")
-        assert result == chunk
+        with pytest.raises(OSError, match="stopped at byte"):
+            svc._read_bytes_via_hook("local", "/x/y")

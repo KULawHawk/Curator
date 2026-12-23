@@ -50,7 +50,7 @@ from curator.services.lineage import LineageService
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.job_repo import ScanJobRepository
 from curator.storage.repositories.source_repo import SourceRepository
-from curator.services import guard
+from curator.services import guard, problems
 
 
 @dataclass
@@ -189,6 +189,7 @@ class ScanService:
             raise
         finally:
             report.completed_at = utcnow_naive()
+            problems.note("a file could not be scanned", count=report.errors)
 
         return report
 
@@ -280,6 +281,7 @@ class ScanService:
             raise
         finally:
             report.completed_at = utcnow_naive()
+            problems.note("a file could not be scanned", count=report.errors)
 
         return report
 

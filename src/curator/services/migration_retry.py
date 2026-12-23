@@ -40,6 +40,8 @@ import time
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Callable
 
+from curator.services import problems
+
 if TYPE_CHECKING:
     from curator.services.migration import MigrationService
 
@@ -171,8 +173,8 @@ def retry_transient_errors(fn: Callable) -> Callable:
                                 "retry_after_header": retry_after,
                             },
                         )
-                    except Exception:  # noqa: BLE001
-                        pass  # never let audit failure block retry
+                    except Exception as e:  # noqa: BLE001 -- must not block the retry
+                        problems.note(problems.NOT_LOGGED, error=e)
 
                 time.sleep(sleep_for)
 

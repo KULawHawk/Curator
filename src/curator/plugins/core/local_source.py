@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 from datetime import datetime
 from pathlib import Path
+from stat import S_ISREG
 from typing import TYPE_CHECKING, Any, Iterator
 
 from loguru import logger
@@ -32,7 +33,7 @@ from curator.models.types import (
     SourcePluginInfo,
 )
 from curator.plugins.hookspecs import hookimpl
-from curator.services import guard
+from curator.services import guard, problems
 from curator.services.retire import RetireError, RetireService
 from curator.services.scratch import NewFile, rename_no_clobber
 
@@ -172,14 +173,15 @@ class Plugin:
             return
         for path in guard.current().files(root_path):
             try:
-                if not path.is_file():
-                    continue
                 if _matches_ignore(path, ignore_patterns):
                     continue
                 stat = path.stat()
-            except OSError:
-                # Permission denied, broken symlink, race condition, etc.
-                # Skip silently — scan reports surface these elsewhere.
+            except FileNotFoundError:
+                continue  # gone since it was listed, or a link to nothing
+            except OSError as e:
+                problems.note("a file's details could not be read", where=path, error=e)
+                continue
+            if not S_ISREG(stat.st_mode):
                 continue
 
             yield FileInfo(

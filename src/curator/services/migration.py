@@ -86,7 +86,7 @@ from loguru import logger
 from curator.models.audit import AuditEntry
 from curator.models.file import FileEntity
 from curator.models.migration import MigrationJob, MigrationProgress
-from curator.services import guard
+from curator.services import guard, problems
 from curator.services.migration_retry import retry_transient_errors
 from curator.services.retire import RetireError, RetireService, sha256_of
 from curator.services.safety import SafetyLevel, SafetyService
@@ -552,13 +552,7 @@ class MigrationService:
                 )
             )
         except Exception as e:
-            logger.error("MigrationService.plan: file query failed: {e}", e=e)
-            return MigrationPlan(
-                src_source_id=src_source_id,
-                src_root=src_root,
-                dst_source_id=dst_source_id,
-                dst_root=dst_root,
-            )
+            raise problems.StepFailed(f"the index could not be read: {e}") from e
 
         moves: list[MigrationMove] = []
         for f in candidates:
@@ -908,6 +902,7 @@ class MigrationService:
                     )
             else:
                 # SKIPPED or FAILED -- the stripper left nothing behind
+                problems.note("metadata was not removed from a shared copy", where=move.dst_path, error=result.error)
                 if self.audit is not None and result.outcome == StripOutcome.FAILED:
                     self.audit.log(
                         actor="curator.migration",
@@ -923,6 +918,7 @@ class MigrationService:
         except Exception as e:  # noqa: BLE001 - defensive boundary
             # Strip failed catastrophically; audit but don't propagate.
             # The migration itself succeeded.
+            problems.note("metadata was not removed from a shared copy", where=move.dst_path, error=e)
             if self.audit is not None:
                 self.audit.log(
                     actor="curator.migration",
@@ -1219,15 +1215,13 @@ class MigrationService:
                 to_trash=True,
             )
             if not deleted:
+                problems.note(problems.NOT_HELD, where=move.src_path, error="the source refused")
                 move.error = (
                     (move.error or "") +
                     f" [trash failed: src plugin returned {deleted!r}]"
                 ).strip()
         except Exception as e:  # noqa: BLE001 -- trash failure is non-fatal
-            logger.warning(
-                "MigrationService: cross-source trash failed for {p}: {e}",
-                p=move.src_path, e=e,
-            )
+            problems.note(problems.NOT_HELD, where=move.src_path, error=e)
             move.error = (
                 (move.error or "") +
                 f" [trash failed: {type(e).__name__}: {e}]"
@@ -1362,7 +1356,7 @@ class MigrationService:
                 cost="identical copy at the new place, SHA-256 checked",
             )
         except (RetireError, OSError) as e:
-            logger.warning("source not confirmed held: {p}: {e}", p=str(src_p), e=e)
+            problems.note(problems.NOT_HELD, where=src_p, error=e)
             return f"[source not confirmed held: {e}]"
         return None
 
@@ -1446,10 +1440,7 @@ class MigrationService:
                 details=details,
             )
         except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: conflict audit failed for {cid}: {e}",
-                cid=progress.curator_id, e=e,
-            )
+            problems.note(problems.NOT_LOGGED, error=e)
 
     def _cross_source_rename_with_suffix_for_progress(
         self,
@@ -1556,10 +1547,7 @@ class MigrationService:
                 details=details,
             )
         except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: conflict audit failed for {cid}: {e}",
-                cid=move.curator_id, e=e,
-            )
+            problems.note(problems.NOT_LOGGED, error=e)
 
     def _resolve_collision(
         self, move: MigrationMove, dst_p: Path,
@@ -1684,10 +1672,7 @@ class MigrationService:
                     details=details,
                 )
             except Exception as e:  # noqa: BLE001
-                logger.warning(
-                    "MigrationService: conflict audit failed for {cid}: {e}",
-                    cid=progress.curator_id, e=e,
-                )
+                problems.note(problems.NOT_LOGGED, error=e)
 
         if mode == "skip":
             return (True, None, None, None)
@@ -1767,10 +1752,7 @@ class MigrationService:
             )
             self.audit.insert(entry)
         except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: audit append failed for {cid}: {e}",
-                cid=move.curator_id, e=e,
-            )
+            problems.note(problems.NOT_LOGGED, error=e)
 
     def _audit_copy(
         self,
@@ -1811,10 +1793,7 @@ class MigrationService:
             )
             self.audit.insert(entry)
         except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: audit append failed for {cid}: {e}",
-                cid=move.curator_id, e=e,
-            )
+            problems.note(problems.NOT_LOGGED, error=e)
 
     # ==================================================================
     # Cross-source helpers (Session B): hook-mediated bytes transfer
@@ -1906,7 +1885,9 @@ class MigrationService:
             if chunk is None:
                 if offset == 0:
                     return None  # no plugin owned this source_id
-                break  # plugin signaled EOF
+                # The end of a file is b"". None here is a read that broke, and
+                # stopping would pass off part of the file as all of it.
+                raise OSError(f"reading stopped at byte {offset}")
             if not chunk:
                 break  # empty bytes = EOF
             chunks.append(chunk)
@@ -2660,10 +2641,7 @@ class MigrationService:
                     )
                     self.audit.insert(entry)
                 except Exception as e:  # noqa: BLE001
-                    logger.warning(
-                        "MigrationService: audit append failed for {cid}: {e}",
-                        cid=progress.curator_id, e=e,
-                    )
+                    problems.note(problems.NOT_LOGGED, error=e)
             return (MigrationOutcome.COPIED, verified_hash)
 
         # Step 6: index update (curator_id stays, source_path changes)
@@ -2704,10 +2682,7 @@ class MigrationService:
                 )
                 self.audit.insert(entry)
             except Exception as e:  # noqa: BLE001
-                logger.warning(
-                    "MigrationService: audit append failed for {cid}: {e}",
-                    cid=progress.curator_id, e=e,
-                )
+                problems.note(problems.NOT_LOGGED, error=e)
 
         # Phase 3 P2: if conflict resolution prepared dst, surface the variant
         # outcome (MOVED_RENAMED_WITH_SUFFIX) so the report distinguishes it
@@ -2779,10 +2754,7 @@ class MigrationService:
                             },
                         )
                     except Exception as e:  # noqa: BLE001
-                        logger.warning(
-                            "MigrationService: conflict audit failed for {cid}: {e}",
-                            cid=progress.curator_id, e=e,
-                        )
+                        problems.note(problems.NOT_LOGGED, error=e)
                 raise MigrationConflictError(
                     progress.dst_path, src_path=progress.src_path,
                 )
@@ -2838,10 +2810,7 @@ class MigrationService:
                     )
                     self.audit.insert(entry)
                 except Exception as e:  # noqa: BLE001
-                    logger.warning(
-                        "MigrationService: audit append failed for {cid}: {e}",
-                        cid=progress.curator_id, e=e,
-                    )
+                    problems.note(problems.NOT_LOGGED, error=e)
             return (MigrationOutcome.COPIED, verified_hash)
 
         # Step 6: update FileEntity -- BOTH source_id AND source_path change
@@ -2867,7 +2836,7 @@ class MigrationService:
         except Exception as e:  # noqa: BLE001 -- non-fatal, but reported
             source_problem = f"[source not confirmed held: {type(e).__name__}: {e}]"
         if source_problem:
-            logger.warning("{p}: {e}", p=progress.src_path, e=source_problem)
+            problems.note(problems.NOT_HELD, where=progress.src_path, error=source_problem)
 
         # Step 8: audit (with job_id + cross_source marker)
         if self.audit is not None:
@@ -2891,10 +2860,7 @@ class MigrationService:
                 )
                 self.audit.insert(entry)
             except Exception as e:  # noqa: BLE001
-                logger.warning(
-                    "MigrationService: audit append failed for {cid}: {e}",
-                    cid=progress.curator_id, e=e,
-                )
+                problems.note(problems.NOT_LOGGED, error=e)
 
         return (final_outcome, verified_hash)
 

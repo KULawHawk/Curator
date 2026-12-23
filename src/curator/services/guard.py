@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Iterator
 
 from curator import build_policy
+from curator.services import problems
 from curator.services.approved import Approved, canon, inside
 
 NAMES_FILE = "guard_names.tsv"
@@ -327,7 +328,11 @@ class Guard:
                 self.skipped[rule] += 1
             return rule is None
 
-        for folder, dirs, files in os.walk(root):
+        def unreadable(e: OSError) -> None:
+            if not isinstance(e, FileNotFoundError):  # one that has just gone is not an error
+                problems.note("a folder could not be listed", where=e.filename, error=e)
+
+        for folder, dirs, files in os.walk(root, onerror=unreadable):
             total = len(dirs) + len(files)
             dirs[:] = [d for d in dirs if keep(folder, d, True)]
             files = [f for f in files if keep(folder, f, False)]

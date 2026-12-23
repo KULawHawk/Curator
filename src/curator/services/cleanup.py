@@ -54,7 +54,7 @@ from typing import Iterable
 from loguru import logger
 
 from curator.models.file import FileEntity
-from curator.services import guard
+from curator.services import guard, problems
 from curator.services.fuzzy_index import (
     FuzzyIndex,
     FuzzyIndexUnavailableError,
@@ -158,6 +158,10 @@ class CleanupReport:
     started_at: datetime = field(default_factory=utcnow_naive)
     completed_at: datetime | None = None
     errors: list[str] = field(default_factory=list)
+
+    def fail(self, message: str) -> None:
+        self.errors.append(message)
+        problems.note("part of the search failed", where=self.root, error=message)
 
     @property
     def count(self) -> int:
@@ -292,11 +296,11 @@ class CleanupService:
         )
 
         if not root_p.exists():
-            report.errors.append(f"root does not exist: {root_p}")
+            report.fail(f"root does not exist: {root_p}")
             report.completed_at = utcnow_naive()
             return report
         if not root_p.is_dir():
-            report.errors.append(f"root is not a directory: {root_p}")
+            report.fail(f"root is not a directory: {root_p}")
             report.completed_at = utcnow_naive()
             return report
 
@@ -338,7 +342,7 @@ class CleanupService:
                         },
                     ))
         except OSError as e:
-            report.errors.append(f"os.walk failed: {e}")
+            report.fail(f"os.walk failed: {e}")
 
         report.completed_at = utcnow_naive()
         logger.debug(
@@ -367,7 +371,7 @@ class CleanupService:
         )
 
         if not root_p.exists():
-            report.errors.append(f"root does not exist: {root_p}")
+            report.fail(f"root does not exist: {root_p}")
             report.completed_at = utcnow_naive()
             return report
 
@@ -394,9 +398,9 @@ class CleanupService:
                     except OSError as e:
                         # Permission or other read error on the link
                         # itself — record + move on.
-                        report.errors.append(f"{candidate}: {e}")
+                        report.fail(f"{candidate}: {e}")
         except OSError as e:
-            report.errors.append(f"os.walk failed: {e}")
+            report.fail(f"os.walk failed: {e}")
 
         report.completed_at = utcnow_naive()
         logger.debug(
@@ -431,7 +435,7 @@ class CleanupService:
         )
 
         if not root_p.exists():
-            report.errors.append(f"root does not exist: {root_p}")
+            report.fail(f"root does not exist: {root_p}")
             report.completed_at = utcnow_naive()
             return report
 
@@ -457,7 +461,7 @@ class CleanupService:
                         details={"matched_pattern": matched},
                     ))
         except OSError as e:
-            report.errors.append(f"os.walk failed: {e}")
+            report.fail(f"os.walk failed: {e}")
 
         report.completed_at = utcnow_naive()
         logger.debug(
@@ -562,7 +566,7 @@ class CleanupService:
             )
             candidates = self.file_repo.query(query)
         except Exception as e:  # noqa: BLE001 — defensive at boundary
-            report.errors.append(f"file_repo.query failed: {e}")
+            report.fail(f"file_repo.query failed: {e}")
             report.completed_at = utcnow_naive()
             return report
 
@@ -645,7 +649,7 @@ class CleanupService:
             )
             candidates = self.file_repo.query(query)
         except Exception as e:  # noqa: BLE001
-            report.errors.append(f"file_repo.query failed: {e}")
+            report.fail(f"file_repo.query failed: {e}")
             report.completed_at = utcnow_naive()
             return report
 
@@ -661,7 +665,7 @@ class CleanupService:
         except FuzzyIndexUnavailableError:
             raise
         except Exception as e:  # noqa: BLE001
-            report.errors.append(f"FuzzyIndex init failed: {e}")
+            report.fail(f"FuzzyIndex init failed: {e}")
             report.completed_at = utcnow_naive()
             return report
 
@@ -673,7 +677,7 @@ class CleanupService:
             try:
                 index.add(entity.curator_id, entity.fuzzy_hash)
             except (ValueError, FuzzyIndexUnavailableError) as e:
-                report.errors.append(
+                report.fail(
                     f"FuzzyIndex.add failed for {entity.source_path}: {e}"
                 )
 
@@ -684,7 +688,8 @@ class CleanupService:
         for cid, entity in by_id.items():
             try:
                 neighbors = index.query(entity.fuzzy_hash)
-            except (ValueError, FuzzyIndexUnavailableError):
+            except (ValueError, FuzzyIndexUnavailableError) as e:
+                report.fail(f"FuzzyIndex.query failed for {entity.source_path}: {e}")
                 continue
             for n in neighbors:
                 if n == cid:
@@ -899,10 +904,11 @@ class CleanupService:
                             "held": True,
                         },
                     )
-                except Exception as e:  # pragma: no cover — defensive
-                    logger.warning("cleanup audit log failed: {e}", e=e)
+                except Exception as e:  # noqa: BLE001
+                    problems.note(problems.NOT_LOGGED, where=finding.path, error=e)
 
         out.completed_at = utcnow_naive()
+        problems.note("an item was not removed", where=report.root, count=out.failed_count)
         logger.info(
             "cleanup apply ({k}): deleted={d} skipped={s} failed={f} in {dur:.2f}s",
             k=report.kind.value,
@@ -968,10 +974,7 @@ class CleanupService:
         try:
             entity = self.file_repo.find_by_path(source_id, finding.path)
         except Exception as e:  # noqa: BLE001 — defensive at boundary
-            logger.debug(
-                "index sync: find_by_path failed for {p}: {e}",
-                p=finding.path, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=finding.path, error=e)
             return
 
         if entity is None:
@@ -993,10 +996,7 @@ class CleanupService:
                 p=finding.path, cid=entity.curator_id,
             )
         except Exception as e:  # noqa: BLE001
-            logger.debug(
-                "index sync: mark_deleted failed for {p}: {e}",
-                p=finding.path, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=finding.path, error=e)
 
 
 __all__ = [

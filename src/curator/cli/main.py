@@ -73,7 +73,7 @@ from curator.services import (
     TrashVetoed,
 )
 from curator.services.cleanup import NO_PERMANENT_DELETE
-from curator.services import guard
+from curator.services import guard, problems
 from curator.services.guard import GuardedPathError, GuardError
 from curator.services.retire import RetireError, require_identical
 from curator.storage.queries import FileQuery
@@ -87,11 +87,24 @@ class _GuardedGroup(TyperGroup):
     """Turns a guard refusal in any command into one line and exit code 3."""
 
     def invoke(self, ctx):
+        problems.reset()
+        code = 0
         try:
-            return super().invoke(ctx)
+            result = super().invoke(ctx)
         except (GuardError, GuardedPathError) as e:
             typer.echo(f"error: {e}", err=True)
             raise typer.Exit(code=3) from e
+        except problems.StepFailed as e:
+            typer.echo(f"FAIL: {e}", err=True)
+            raise typer.Exit(code=1) from e
+        except typer.Exit as e:
+            code, result = e.exit_code, None
+        found = problems.found()
+        for what, count in found.items():
+            typer.echo(f"INCOMPLETE: {what} ({count})", err=True)
+        if code or found:
+            raise typer.Exit(code=code or 1)
+        return result
 
 
 app = typer.Typer(
@@ -405,8 +418,6 @@ def scan(
             "errors": report.errors,
             "left_out": left_out,
         })
-        if report.errors:
-            raise typer.Exit(code=1)
         return
 
     table = Table(title=f"Scan complete in {report.duration_seconds:.2f}s", show_header=False)
@@ -426,8 +437,6 @@ def scan(
     if report.errors:
         table.add_row("[bold red]errors", f"[bold red]{report.errors}")
     console.print(table)
-    if report.errors:
-        raise typer.Exit(code=1)
 
 
 # ===========================================================================
@@ -2393,7 +2402,8 @@ def _render_cleanup_report(
             console.print(f"  [red]·[/] {e}")
 
     if report.count == 0:
-        console.print("[green]Nothing to clean up.[/]")
+        if not problems.found():
+            console.print("[green]Nothing to clean up.[/]")
     else:
         console.print(
             "\n[dim]This is a plan preview. Add [bold]--apply[/bold] "
@@ -2658,7 +2668,8 @@ def _render_duplicate_report(
             console.print(f"  [red]·[/] {e}")
 
     if n_dupes == 0:
-        console.print("[green]No duplicates found.[/]")
+        if not problems.found():
+            console.print("[green]No duplicates found.[/]")
     else:
         console.print(
             "\n[dim]This is a plan preview. Add [bold]--apply[/bold] to "
@@ -3542,10 +3553,14 @@ def _render_migration_report(
     moves = report.moves
     moved = [
         m for m in moves
-        if m.outcome and m.outcome.value in ("moved", "copied")
+        if m.outcome and m.outcome.value.startswith(("moved", "copied"))
     ]
     skipped = [m for m in moves if m.outcome and m.outcome.value.startswith("skipped")]
-    failed = [m for m in moves if m.outcome and m.outcome.value in ("failed", "hash_mismatch")]
+    failed = [
+        m for m in moves
+        if m.outcome and m.outcome.value.startswith(("failed", "hash_mismatch"))
+    ]
+    problems.note("a file was not moved", count=len(failed))
 
     if console is None:  # pragma: no cover -- defensive default: CLI always passes console=console. Lesson #91.
         console = _console(rt)
@@ -3577,7 +3592,10 @@ def _render_migration_report(
     action_word = "copied" if keep_source else "applied"
     moved_label = "COPIED" if keep_source else "MOVED"
     duration = report.duration_seconds or 0.0
-    heading = f"\n[bold green]Migration {action_word}[/] in {duration:.2f}s"
+    heading = (
+        f"\n[bold red]Migration INCOMPLETE[/] after {duration:.2f}s" if problems.found()
+        else f"\n[bold green]Migration {action_word}[/] in {duration:.2f}s"
+    )
     if job_id is not None:
         heading += f"  [dim](job {job_id})[/]"
     console.print(heading)

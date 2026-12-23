@@ -47,6 +47,25 @@ versioning where reasonable.
 - Every hashed file now also gets a SHA-256, and only SHA-256 decides that two files are the same. xxhash and MD5 stay as quick hints. Database change `005_sha256` adds the column; files hashed by an older version are hashed again on the next scan.
 - Two drives can reuse the same file number. Curator now checks the drive as well before treating two names as one file.
 
+### Errors no longer look like success
+
+`services/problems.py` collects anything that went wrong without stopping the run. When a command ends it prints one `INCOMPLETE:` line per kind and exits 1. A step that could not be done at all prints `FAIL:`. Before this, all of the following exited 0:
+
+- A folder that could not be listed, or a file whose details could not be read, was skipped without a word. A scan could say it was complete when it was not.
+- If the index could not be read, `migrate` and `organize` showed an empty plan and `cleanup duplicates` said "No duplicates found".
+- `migrate --apply` said "Migration applied" when files failed, when an original was not confirmed held, or when a move was not written in the log or the index.
+- `organize` moved files even if its undo list could not be saved, and said nothing.
+- A removal that could not be written in the log or the index was reported as done.
+
+Four checks also failed in the unsafe direction, and now refuse:
+
+- In a move between two sources, a read that broke partway was taken for the end of the file, so a cut-off copy passed its own check.
+- A pre-removal or pre-restore check that crashed counted as a yes.
+- A system-folder check that could not resolve a path answered "not a system folder".
+- A project-folder or link check that hit an error counted as "nothing found".
+
+`tests/acceptance/test_swallowed_errors.py` scans the source. Any handler near the guard, hashing, moves or the ledger that carries on silently must be listed there with a reason.
+
 ### Off in this build
 
 - Google Drive, the MusicBrainz lookup and `curator-mcp` are off, as constants in `build_policy.py`. No setting turns them on.
@@ -60,6 +79,10 @@ versioning where reasonable.
 **#109 — A test that fails on the old code has proved nothing until you read why it failed.** The acceptance tests for this work were run on the unmodified code first, where they were supposed to fail. 56 of 60 did, and that looked right. About 17 of those had crashed on mistakes in the tests' own setup (a wrong argument name, a wrong attribute), so they would have "failed" against correct code too. A red result has the same false-signal problem as a green one (#93, #107, #108).
 
 **How to apply:** when running new tests against old code, list the failure messages, not the count. Each one should name the old behavior: a file gone, a file replaced, a call made. Report failures caused by a missing feature (`ModuleNotFoundError`) separately, because they do not show the old behavior was wrong.
+
+**#110 — A test can lock a bug in place.** Seven unit tests required the behavior above, some by name: `test_none_mid_loop_is_eof_returns_joined`, `test_repo_failure_returns_empty_plan_without_raising`. They were written to cover the lines of a handler, so they recorded what the code did, not what it should do. The coverage report showed those lines as fully tested.
+
+**How to apply:** when a test exists to cover an `except` branch, write down what the user should see after that error, and assert that. "Does not raise" and "returns empty" are warning signs: ask whether the caller can tell the result from success.
 
 ## [2.0.0-rc3] — 2026-05-24 — RC soak bugfix: CI test collection regression (`ModuleNotFoundError: No module named 'tests'`)
 

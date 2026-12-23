@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from loguru import logger
+from curator.services import problems
 
 _WINDOWS = os.name == "nt"
 
@@ -97,4 +97,4 @@ class NewFile:
                 os.unlink(self.path)
             os.rmdir(self._dir)
         except OSError as e:
-            logger.warning("could not clear temporary folder {d}: {e}", d=self._dir, e=e)
+            problems.note("a temporary folder was left behind", where=self._dir, error=e)

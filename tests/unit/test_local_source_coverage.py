@@ -21,6 +21,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from curator.services import problems
 from curator.plugins.core.local_source import (
     Plugin,
     _matches_ignore,
@@ -128,28 +129,28 @@ def test_iter_skips_directories_and_ignored_paths(tmp_path):
     # subdir is skipped because is_file() is False on the dir itself
 
 
-def test_iter_swallows_oserror_during_stat(tmp_path, monkeypatch):
-    # Lines 170-173: OSError during is_file/stat → continue.
+def test_iter_reports_oserror_during_stat(tmp_path, monkeypatch):
     plugin = Plugin()
     proj = tmp_path / "proj"
     proj.mkdir()
     bad_file = proj / "bad.txt"
     bad_file.write_text("x")
 
-    orig_is_file = Path.is_file
+    orig_stat = Path.stat
 
-    def boom_is_file(self):
+    def boom_stat(self, **kw):
         if str(self) == str(bad_file):
             raise OSError("simulated permission denied")
-        return orig_is_file(self)
-    monkeypatch.setattr(Path, "is_file", boom_is_file)
+        return orig_stat(self, **kw)
+    monkeypatch.setattr(Path, "stat", boom_stat)
+    problems.reset()
 
-    # No exception — bad_file just gets skipped.
     results = list(plugin._iter(
         source_id="local", root=str(proj), options={},
     ))
     names = [Path(r.file_id).name for r in results]
     assert "bad.txt" not in names
+    assert sum(problems.found().values()) == 1
 
 
 # ---------------------------------------------------------------------------

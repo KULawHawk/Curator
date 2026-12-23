@@ -26,6 +26,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from curator.services.problems import StepFailed
 from curator.models.file import FileEntity
 from curator.models.source import SourceConfig
 from curator.services.migration import (
@@ -297,22 +298,12 @@ class TestPlanRefusesNesting:
 
 
 class TestPlanQueryFailure:
-    def test_query_exception_returns_empty_plan(self):
-        # Lines 547-554: when files.query() raises, the plan() method
-        # logs the error and returns an empty MigrationPlan rather than
-        # propagating.
+    def test_query_exception_is_not_an_empty_plan(self):
         file_repo = StubFileRepository()
         file_repo.query_raises = RuntimeError("simulated query failure")
         svc = make_service(file_repo=file_repo)
-        plan = svc.plan(
-            src_source_id="local",
-            src_root="/data",
-            dst_root="/archive",
-        )
-        assert plan.total_count == 0
-        assert plan.src_source_id == "local"
-        assert plan.src_root == "/data"
-        assert plan.dst_root == "/archive"
+        with pytest.raises(StepFailed, match="simulated query failure"):
+            svc.plan(src_source_id="local", src_root="/data", dst_root="/archive")
 
 
 class TestPlanIncludeExcludeRelativeError:

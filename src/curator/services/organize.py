@@ -49,7 +49,7 @@ from curator.services.music import MusicService
 from curator.services.musicbrainz import MusicBrainzClient
 from curator.services.document import DocumentService
 from curator.services.photo import PhotoService
-from curator.services import guard
+from curator.services import guard, problems
 from curator.services.scratch import move_file, rename_no_clobber, write_own_record
 from curator.services.safety import (
     SafetyConcern,
@@ -336,9 +336,7 @@ class OrganizeService:
         try:
             files = self.files.query(query)
         except Exception as e:
-            logger.error("organize: file query failed: {e}", e=e)
-            plan.completed_at = utcnow_naive()
-            return plan
+            raise problems.StepFailed(f"the index could not be read: {e}") from e
 
         # For organize_type="code", discover projects ONCE up front by
         # walking root_prefix (or the union of file dirs if no prefix).
@@ -357,9 +355,7 @@ class OrganizeService:
                 try:
                     code_projects = self.code.find_projects(code_walk_root)
                 except Exception as e:
-                    logger.warning(
-                        "organize: code project discovery failed: {e}", e=e,
-                    )
+                    problems.note("code projects could not be looked for", error=e)
 
         for f in files:
             try:
@@ -635,10 +631,11 @@ class OrganizeService:
                             "mode": mode,
                         },
                     )
-                except Exception as e:  # pragma: no cover — defensive
-                    logger.warning("{m} audit log failed: {e}", m=mode, e=e)
+                except Exception as e:  # noqa: BLE001
+                    problems.note(problems.NOT_LOGGED, error=e)
 
         report.completed_at = utcnow_naive()
+        problems.note("a file was not moved", where=report.stage_root, count=report.failed_count)
 
         # Write/merge the manifest. If a manifest already exists at the
         # stage_root (e.g. a prior partial run), merge our new entries
@@ -729,10 +726,7 @@ class OrganizeService:
                 rename_no_clobber(manifest_path, aside)
             write_own_record(manifest_path, json.dumps(existing, indent=2))
         except OSError as e:
-            logger.error(
-                "failed to write stage manifest {p}: {e}",
-                p=manifest_path, e=e,
-            )
+            problems.note("the undo list was not saved", where=manifest_path, error=e)
 
     # ------------------------------------------------------------------
     # Revert mode
@@ -859,19 +853,17 @@ class OrganizeService:
                             "stage_root": str(stage_root_p),
                         },
                     )
-                except Exception as e:  # pragma: no cover
-                    logger.warning("revert audit log failed: {e}", e=e)
+                except Exception as e:  # noqa: BLE001
+                    problems.note(problems.NOT_LOGGED, error=e)
 
         report.completed_at = utcnow_naive()
+        problems.note("a file was not moved", where=report.stage_root, count=report.failed_count)
 
         # Keep only what is still staged. An empty list means all is back.
         try:
             write_own_record(manifest_path, json.dumps(remaining, indent=2))
-        except OSError as e:  # pragma: no cover
-            logger.warning(
-                "failed to update manifest at {p}: {e}",
-                p=manifest_path, e=e,
-            )
+        except OSError as e:
+            problems.note("the undo list was not saved", where=manifest_path, error=e)
 
         logger.info(
             "revert complete: restored={r} skipped={s} failed={f} in {d:.2f}s",
@@ -919,18 +911,12 @@ class OrganizeService:
         try:
             cid = UUID(curator_id_str)
         except (ValueError, TypeError) as e:
-            logger.debug(
-                "organize index sync: bad curator_id {c}: {e}",
-                c=curator_id_str, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=new_path, error=e)
             return
         try:
             entity = self.files.get(cid)
         except Exception as e:  # noqa: BLE001
-            logger.debug(
-                "organize index sync: file_repo.get failed for {c}: {e}",
-                c=cid, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=new_path, error=e)
             return
         if entity is None:
             # File wasn't in the index; nothing to update. This shouldn't
@@ -945,10 +931,7 @@ class OrganizeService:
                 p=new_path, c=cid,
             )
         except Exception as e:  # noqa: BLE001
-            logger.debug(
-                "organize index sync: file_repo.update failed for {c}: {e}",
-                c=cid, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=new_path, error=e)
 
 
 __all__ = [

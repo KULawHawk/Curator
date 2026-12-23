@@ -142,9 +142,11 @@ class TestScan:
         self, runner, isolated_cli_db, monkeypatch,
     ):
         """Line 416: report.errors > 0 -> error row in table."""
+        from curator.services import problems
         from curator.services.scan import ScanReport, ScanService
 
         def _stub_scan(self, source_id, root, options):
+            problems.note("a file could not be scanned", count=2)
             return ScanReport(
                 job_id=uuid4(), source_id=source_id, root=root,
                 started_at=datetime(2026, 1, 1), completed_at=datetime(2026, 1, 1, 0, 0, 1),

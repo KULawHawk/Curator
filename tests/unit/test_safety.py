@@ -498,7 +498,8 @@ class TestDefensiveErrorPaths:
             raise OSError("simulated resolve failure")
 
         monkeypatch.setattr(Path, "resolve", boom)
-        assert find_project_root(target) is None
+        with pytest.raises(OSError):  # an error is not a "no"
+            find_project_root(target)
 
     def test_find_project_root_resolve_raises_runtimeerror(self, monkeypatch, tmp_path):
         target = tmp_path / "x.txt"
@@ -508,13 +509,12 @@ class TestDefensiveErrorPaths:
             raise RuntimeError("simulated symlink cycle")
 
         monkeypatch.setattr(Path, "resolve", boom)
-        assert find_project_root(target) is None
+        with pytest.raises(RuntimeError):  # an error is not a "no"
+            find_project_root(target)
 
     def test_find_project_root_inner_oserror_during_marker_check(
         self, monkeypatch, tmp_path
     ):
-        # If Path.exists() raises OSError during the marker loop, the
-        # function must return None gracefully (defensive path 205-206).
         proj = tmp_path / "proj"
         proj.mkdir()
         target = proj / "file.txt"
@@ -531,7 +531,8 @@ class TestDefensiveErrorPaths:
             return orig_exists(self)
 
         monkeypatch.setattr(Path, "exists", selective_exists)
-        assert find_project_root(target) is None
+        with pytest.raises(OSError):  # an error is not a "no"
+            find_project_root(target)
 
     def test_is_under_resolve_oserror(self, monkeypatch, tmp_path):
         target = tmp_path / "x.txt"
@@ -541,8 +542,8 @@ class TestDefensiveErrorPaths:
             raise OSError("simulated resolve failure")
 
         monkeypatch.setattr(Path, "resolve", boom)
-        # Defensive return False (lines 364-365)
-        assert _is_under(target, tmp_path) is False
+        with pytest.raises(OSError):  # an error is not a "no"
+            _is_under(target, tmp_path)
 
     def test_is_under_resolve_runtimeerror(self, monkeypatch, tmp_path):
         target = tmp_path / "x.txt"
@@ -552,7 +553,8 @@ class TestDefensiveErrorPaths:
             raise RuntimeError("simulated symlink cycle")
 
         monkeypatch.setattr(Path, "resolve", boom)
-        assert _is_under(target, tmp_path) is False
+        with pytest.raises(RuntimeError):
+            _is_under(target, tmp_path)
 
 
 # ===========================================================================
@@ -819,9 +821,7 @@ class TestCheckPathSymlinkBranch:
         assert report.level == SafetyLevel.CAUTION
         assert any(c[0] == SafetyConcern.SYMLINK for c in report.concerns)
 
-    def test_is_symlink_raising_oserror_is_swallowed(self, monkeypatch, tmp_path):
-        # If is_symlink() raises OSError, the report should still complete
-        # (the except branch at 521-524 swallows it without recording a concern).
+    def test_is_symlink_raising_oserror_is_not_swallowed(self, monkeypatch, tmp_path):
         target = tmp_path / "weird.txt"
         target.write_text("")
 
@@ -830,9 +830,8 @@ class TestCheckPathSymlinkBranch:
 
         monkeypatch.setattr(Path, "is_symlink", boom)
         svc = SafetyService(app_data_paths=[], os_managed_paths=[])
-        # Should not raise; report still constructed with no SYMLINK concern.
-        report = svc.check_path(target)
-        assert all(c[0] != SafetyConcern.SYMLINK for c in report.concerns)
+        with pytest.raises(OSError):  # every caller turns this into a refusal
+            svc.check_path(target)
 
 
 # ===========================================================================

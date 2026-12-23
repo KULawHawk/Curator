@@ -53,7 +53,7 @@ from curator._compat.datetime import utcnow_naive
 from enum import Enum
 from pathlib import Path
 
-from curator.services import guard
+from curator.services import guard, problems
 from curator.services.scratch import NewFile
 
 
@@ -266,6 +266,7 @@ class MetadataStripper:
                 error=f"Not a directory: {src_root_p}",
             ))
             report.completed_at = utcnow_naive()
+            problems.note("a file was not cleaned", where=src_root_p)
             return report
 
         ext_set: set[str] | None = (
@@ -298,6 +299,7 @@ class MetadataStripper:
             report.results.append(self.strip_file(src, dst))
 
         report.completed_at = utcnow_naive()
+        problems.note("a file was not cleaned", where=src_root_p, count=report.failed_count)
         return report
 
     # ------------------------------------------------------------------

@@ -43,7 +43,7 @@ from curator.storage.repositories.hash_cache_repo import (
     CachedHash,
     HashCacheRepository,
 )
-from curator.services import guard
+from curator.services import guard, problems
 
 
 PREFIX_BYTES = 4096
@@ -339,8 +339,8 @@ class HashPipeline:
             try:
                 file.fuzzy_hash = _ppdeep_hash(bytes(accumulator))
                 stats.fuzzy_hashes_computed += 1
-            except Exception as e:  # pragma: no cover — defensive
-                logger.warning("fuzzy hash failed for {p}: {e}", p=file.source_path, e=e)
+            except Exception as e:  # noqa: BLE001
+                problems.note("a similarity fingerprint was not made", where=file.source_path, error=e)
                 file.fuzzy_hash = None
 
         stats.bytes_read += bytes_read

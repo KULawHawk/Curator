@@ -432,6 +432,12 @@ When new tests are run against the old code to show they catch the old behavior,
 - Features turned off in `build_policy.py` stay constants. Do not add a setting for them.
 - This repository is public: no real protected names, private paths or project contract text.
 
+### 29. A test can lock a bug in place (Lesson #110)
+
+A test written to cover an `except` branch records what the code does, right or wrong. Assert what the user should see after the error. "Does not raise" and "returns empty" are warning signs: can the caller tell the result from success?
+
+If code carries on after an error, it calls `problems.note(...)`, so the command ends with INCOMPLETE and exit 1. A step that could not be done raises `problems.StepFailed`. A check that breaks counts as a refusal, never as a pass.
+
 ---
 
 ## Repo layout

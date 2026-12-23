@@ -35,6 +35,15 @@ or set `CURATOR_ROOTS_FILE` and `CURATOR_HASH_ROOTS_FILE`. Each is a plain text 
 
 A line can be a folder (and everything in it) or one exact file. Curator ignores a line, and `curator doctor` says which and why, if it is a whole drive, your home folder or a folder above it, a guarded place, missing, not a full path, or overlaps another line.
 
+## How to tell whether it worked
+
+| Exit code | Last line | Meaning |
+|---|---|---|
+| 0 | none | No errors; anything skipped is listed above |
+| 1 | `INCOMPLETE:` or `FAIL:` | Part or all of it was not done; each line says what |
+| 2 | usage message | The command was typed wrong, or is off in this build |
+| 3 | `error:` | The guard, the hold or the approved folders refused it |
+
 ## When to reach for Curator
 
 | Goal | Curator command |
