@@ -162,3 +162,64 @@ def test_a_list_that_cannot_be_read_stops_everything(how, world, tmp_path, monke
     guard.set_up()
     with pytest.raises(GuardError, match="Nothing was read"):
         guard.current()
+
+
+@pytest.mark.parametrize("written, means", [
+    ("\\\\?\\C:\\a\\b", "C:\\a\\b"),
+    ("\\\\.\\C:\\a", "C:\\a"),
+    ("\\\\?\\UNC\\server\\share\\a", "\\\\server\\share\\a"),
+    ("C:\\a", "C:\\a"),
+    ("/a/b", "/a/b"),
+])
+def test_long_path_spelling_is_the_same_place(written, means):
+    from curator.services.approved import plain
+    assert plain(written) == means
+
+
+@pytest.mark.parametrize("line", ["\\\\server\\share\\a", "\\\\?\\UNC\\server\\share\\a",
+                                  "\\\\?\\Volume{0}\\a"])
+def test_network_places_are_refused(line):
+    from curator.services.approved import Approved
+    assert Approved.parse(line, lambda _p: None).refused == ("line 1: a network path",)
+
+
+windows = pytest.mark.skipif(os.name != "nt", reason="only Windows has this spelling")
+
+
+@windows
+def test_a_protected_folder_is_protected_however_it_is_written(world, tmp_path):
+    kept = guard.current().protected[0]
+    for spelling in ("\\\\?\\" + kept, kept.upper(), kept.replace("\\", "/")):
+        assert guard.current().guarded(spelling) == guard.PROTECTED, spelling
+    d = fill(tmp_path / "d", "a.txt")
+    world.approve([d])
+    assert guard.current().blocks("\\\\?\\" + str(d / "a.txt")) is None
+
+
+@windows
+def test_a_folder_that_appears_while_a_path_is_resolved(world, tmp_path, monkeypatch):
+    """What Python answers when another worker makes the folder at that moment."""
+    d = fill(tmp_path / "d", "a.txt")
+    world.approve([d])
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, **k: "\\\\?\\" + real(p, **k))
+    assert guard.current().blocks(d / "new" / "x.txt") is None
+
+
+@windows
+def test_a_system_folder_is_one_however_it_is_written():
+    from curator.services.safety import SafetyLevel, SafetyService
+    folder = os.environ["SystemRoot"]
+    for spelling in (folder, "\\\\?\\" + folder):
+        report = SafetyService().check_path(spelling + "\\win.ini")
+        assert report.level == SafetyLevel.REFUSE, spelling
+
+
+@windows
+def test_the_holding_folder_is_known_however_it_is_written(world, tmp_path, holding, door):
+    from curator.services.retire import RetireError
+    f = holding / "a.txt"
+    f.write_text("a")
+    world.approve([holding])
+    with pytest.raises(RetireError, match="holding folder"):
+        door.retire("\\\\?\\" + str(f), why="t", cost="t")

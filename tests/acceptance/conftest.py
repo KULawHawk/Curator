@@ -47,7 +47,7 @@ def snapshot(root: Path) -> dict[str, str]:
     """Every entry under root, with a content hash for files."""
     out = {}
     for p in sorted(root.rglob("*")):
-        out[str(p.relative_to(root))] = (
+        out[p.relative_to(root).as_posix()] = (
             "link" if p.is_symlink() else "dir" if p.is_dir() else sha(p)
         )
     return out
@@ -65,6 +65,13 @@ def private_trash(tmp_path, monkeypatch):
     d = tmp_path / "xdg"
     monkeypatch.setenv("XDG_DATA_HOME", str(d))
     return d / "Trash"
+
+
+@pytest.fixture(autouse=True)
+def temp_is_an_ordinary_folder(monkeypatch):
+    """Windows keeps its temp folder inside AppData, which Curator only moves
+    files out of with ``--include-caution``."""
+    monkeypatch.setattr("curator.services.safety.get_default_app_data_paths", lambda: [])
 
 
 @pytest.fixture

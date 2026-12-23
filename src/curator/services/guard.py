@@ -28,7 +28,7 @@ from typing import Iterator
 
 from curator import build_policy
 from curator.services import problems
-from curator.services.approved import Approved, canon, inside
+from curator.services.approved import Approved, canon, inside, real as resolved
 
 NAMES_FILE = "guard_names.tsv"
 FOLDERS_FILE = "protected_folders.txt"
@@ -238,7 +238,7 @@ class Guard:
         text = os.path.abspath(path)
         if is_dir is None:
             is_dir = os.path.isdir(text)
-        real = os.path.realpath(text)
+        real = resolved(text)
         for p in dict.fromkeys((os.fspath(path), text, real)):
             parts = [x for x in re.split(r"[\\/]", p) if x]
             for i, part in enumerate(parts):
@@ -350,7 +350,7 @@ def _check_location(folder: Path) -> None:
     """The private lists must not sit where they could be published or synced."""
     if not folder.is_absolute() or not folder.is_dir():
         raise GuardError("The guard folder is not an existing folder with a full path.")
-    here = Path(os.path.realpath(folder))
+    here = Path(resolved(folder))
     for p in (here, *here.parents):
         if (p / ".git").exists():
             raise GuardError("The guard folder is inside a Git repository. Move it out.")

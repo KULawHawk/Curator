@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from curator.services import guard
+from curator.services.approved import plain
 
 if TYPE_CHECKING:
     from curator.config import Config
@@ -94,10 +95,10 @@ class RetireService:
                 "Removal is not set up ([retire] in curator.toml), "
                 "so nothing was removed."
             )
-        target = Path(os.path.abspath(path))
+        target = Path(plain(os.path.abspath(path)))
         if not os.path.lexists(target):
             raise RetireError(f"{target} does not exist.")
-        self._check_places(target, Path(os.path.abspath(self.holding_root)))
+        self._check_places(target, Path(plain(os.path.abspath(self.holding_root))))
         try:
             guard.current().require_all(target)  # the tool reads what it moves
         except guard.GuardedPathError as e:

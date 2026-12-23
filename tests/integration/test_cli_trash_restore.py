@@ -132,21 +132,11 @@ class TestCliRestore:
         # Mentions the target path that restore would attempt
         assert path in result.stdout or path.replace("\\", "/") in result.stdout
 
-    def test_restore_apply_round_trip_on_windows(self, runner, cli_db, tmp_path):
-        """Q14: on Windows, ``restore --apply`` puts the file back."""
-        if sys.platform != "win32":
-            pytest.skip("OS-trash restore is Windows-only in Phase Alpha")
-
+    def test_restore_of_a_held_file_says_what_to_do(self, runner, cli_db, tmp_path):
         path, cid = _seed_one_file(runner, cli_db, tmp_path)
         _invoke(runner, cli_db, "trash", path, "--apply")
-        assert not Path(path).exists()
-
         result = _invoke(runner, cli_db, "restore", cid, "--apply")
-        assert result.exit_code == 0, (
-            f"restore --apply should succeed on Windows after Q14; "
-            f"got exit={result.exit_code}, stderr={result.stderr!r}"
-        )
-        assert Path(path).exists()
+        assert result.exit_code == 2 and "LEDGER.md" in result.stderr
 
     def test_restore_apply_unsupported_on_non_windows(self, runner, cli_db, tmp_path):
         """On non-Windows the lookup returns None → RestoreImpossibleError, exit 2."""

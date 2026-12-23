@@ -43,6 +43,8 @@ versioning where reasonable.
 - Moves and removals outside the approved folders are refused too.
 - `scan` shows how many files were left out and which rule did it, and now exits 1 if any file had an error. A scan root that is not approved exits 3 before its name is printed.
 
+- The first Windows run found that `\\?\C:\a` and `C:\a` were treated as different places. Python uses the long form if it was typed, and also when a folder appears while a path is being resolved. With several workers, that could refuse files in approved folders at random. It also meant a protected folder, a system folder or the holding folder could go unrecognized when written that way. All path checks now treat both forms as one. A network path is refused as an approved folder.
+
 ### Fingerprints
 
 - Every hashed file now also gets a SHA-256, and only SHA-256 decides that two files are the same. xxhash and MD5 stay as quick hints. Database change `005_sha256` adds the column; files hashed by an older version are hashed again on the next scan.

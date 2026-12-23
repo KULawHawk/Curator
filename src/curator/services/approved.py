@@ -12,6 +12,7 @@ and the reason. The other lines still count.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from collections.abc import Callable
@@ -19,7 +20,25 @@ from collections.abc import Callable
 
 def canon(path: str | os.PathLike[str]) -> str:
     """One spelling per place: links resolved, and case folded on Windows."""
-    return os.path.normcase(os.path.realpath(path))
+    return os.path.normcase(real(path))
+
+
+def real(path: str | os.PathLike[str]) -> str:
+    """``path`` with links resolved."""
+    return plain(os.path.realpath(path))
+
+
+def plain(path: str) -> str:
+    r"""``path`` without the Windows ``\\?\`` or ``\\.\`` in front.
+
+    ``\\?\C:\a`` and ``C:\a`` are the same place. ``realpath`` keeps the prefix
+    if it was typed, and also adds it when a folder appears while it is looking,
+    which happens when several workers create folders at once.
+    """
+    match = re.match(r"\\\\[?.]\\(?:(UNC)\\|(?=[A-Za-z]:))", path, re.IGNORECASE)
+    if not match:
+        return path
+    return ("\\\\" if match[1] else "") + path[match.end():]
 
 
 def inside(path: str, folder: str) -> bool:
@@ -49,7 +68,9 @@ class Approved:
             if not line:
                 continue
             place = canon(line)
-            if not os.path.isabs(line):
+            if plain(line).startswith("\\\\") or place.startswith("\\\\"):
+                refused[n] = "a network path"
+            elif not os.path.isabs(line):
                 refused[n] = "not a full path"
             elif not os.path.exists(line):
                 refused[n] = "does not exist"

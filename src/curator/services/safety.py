@@ -54,6 +54,8 @@ from typing import Iterable
 
 from loguru import logger
 
+from curator.services.approved import plain
+
 
 # ---------------------------------------------------------------------------
 # Public types
@@ -355,7 +357,7 @@ def _is_under(path: Path, root: Path) -> bool:
     path_r = path.resolve(strict=False)  # an error here must not mean "no"
     root_r = root.resolve(strict=False)
     if sys.platform == "win32":
-        return str(path_r).lower().startswith(str(root_r).lower())
+        return plain(str(path_r)).lower().startswith(plain(str(root_r)).lower())
     return str(path_r).startswith(str(root_r))  # pragma: no cover — set aside v1.7.84 (see docs/PLATFORM_SCOPE.md)
 
 
