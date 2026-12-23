@@ -33,10 +33,12 @@ dependencies = [
     "platformdirs>=4.0",
     "tomli-w>=1.0",  # tomli is stdlib (tomllib) for 3.11+; only need writer
 
+    # Chicago time on the approval card; Windows has no time zone data
+    "tzdata; sys_platform == 'win32'",
+
     # Hashing
     "xxhash>=3.4",
     # ppdeep is vendored under curator/_vendored/ — no pip dep
-    # send2trash is vendored under curator/_vendored/ — no pip dep
 
     # File-type detection
     "filetype>=1.2",
@@ -122,7 +124,7 @@ mcp = [
     # Enables LLM clients (Claude Desktop, Claude Code, third-party agents)
     # to query Curator's index, audit log, and lineage via stdio/HTTP.
     # See docs/CURATOR_MCP_SERVER_DESIGN.md for the design.
-    "mcp>=1.20",
+    "mcp>=1.20,<2",
 ]
 
 all = [
@@ -219,7 +221,7 @@ files = ["src"]
 # `source = ["src/curator"]` -- only measure OUR code, not site-packages.
 # `omit` -- exclude paths we don't take responsibility for:
 #   * tests/ -- never counted in source coverage (orthogonal)
-#   * _vendored/ -- third-party code we vendored (e.g. send2trash); not
+#   * _vendored/ -- third-party code we vendored (ppdeep); not
 #     our coverage to take credit for
 #   * __main__.py -- usually just thin entry points calling into main()
 # `branch = true` -- measures branch coverage in addition to line coverage,

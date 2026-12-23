@@ -29,6 +29,8 @@ from curator.services.gdrive_auth import (
     source_config_for_alias,
 )
 
+pytestmark = pytest.mark.usefixtures("network_on")
+
 
 # ---------------------------------------------------------------------------
 # default_gdrive_dir

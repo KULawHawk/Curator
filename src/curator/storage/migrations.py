@@ -184,6 +184,24 @@ def migration_004_share_visibility(conn: sqlite3.Connection) -> None:
     )
 
 
+def migration_005_sha256(conn: sqlite3.Connection) -> None:
+    """Add ``sha256`` to ``files`` and ``hash_cache``.
+
+    SHA-256 is the only proof that two files are the same. Existing rows get
+    NULL, which means "not known to be a duplicate of anything" until the
+    file is hashed again; a cached entry without it is treated as stale.
+    """
+    conn.executescript(
+        """
+        ALTER TABLE files ADD COLUMN sha256 TEXT;
+        ALTER TABLE hash_cache ADD COLUMN sha256 TEXT;
+
+        CREATE INDEX IF NOT EXISTS idx_files_sha256
+            ON files(sha256) WHERE sha256 IS NOT NULL;
+        """
+    )
+
+
 # ---------------------------------------------------------------------------
 # Migration registry
 # ---------------------------------------------------------------------------
@@ -195,6 +213,7 @@ MIGRATIONS: list[tuple[str, MigrationFunc]] = [
     ("002_migration_jobs_and_progress", migration_002_migration_jobs_and_progress),
     ("003_classification_taxonomy", migration_003_classification_taxonomy),
     ("004_share_visibility", migration_004_share_visibility),
+    ("005_sha256", migration_005_sha256),
 ]
 
 

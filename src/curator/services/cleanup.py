@@ -19,28 +19,23 @@ apply-mode plumbing:
     temp files (*.tmp), and freedesktop trash (.Trash-*).
 
   * **find_duplicates(...)** — (v0.28) groups indexed files by
-    ``xxhash3_128`` content hash, picks a canonical keeper per group
+    SHA-256 content hash, picks a canonical keeper per group
     via configurable strategy (shortest_path / longest_path / oldest /
     newest / keep_under), and flags the rest as removable. The dedup
     layer leverages Curator's existing hash index from Phase Alpha.
 
 All find_* methods are plan-mode by default — they produce a
 :class:`CleanupReport` of findings with sizes + reasons, no
-filesystem changes. :meth:`apply` performs the actual deletions:
-
-  * Empty dirs → ``Path.rmdir`` (refuses non-empty by definition).
-  * Broken symlinks → ``Path.unlink`` (removes the link, not the
-    nonexistent target).
-  * Junk files / duplicate files → vendored send2trash (recoverable
-    from Recycle Bin / Trash), with a fallback to direct
-    ``Path.unlink`` if trash is unavailable.
+filesystem changes. :meth:`apply` hands every item to
+:mod:`curator.services.retire`, which moves it into a holding folder.
+Nothing here deletes, and there is no fallback if holding fails.
 
 SafetyService is consulted on every apply target — REFUSE-tier paths
 (under OS_MANAGED registries) are skipped with a clear reason. This
 prevents a misconfigured cleanup pattern from ever touching
 ``%SystemRoot%`` or similar.
 
-Audit: every successful deletion writes an audit entry via the
+Audit: every item held writes an audit entry via the
 optional :class:`AuditRepository` so cleanup operations are
 introspectable forever.
 """
@@ -59,10 +54,12 @@ from typing import Iterable
 from loguru import logger
 
 from curator.models.file import FileEntity
+from curator.services import guard, problems
 from curator.services.fuzzy_index import (
     FuzzyIndex,
     FuzzyIndexUnavailableError,
 )
+from curator.services.retire import RetireError, RetireService, require_identical
 from curator.services.safety import SafetyLevel, SafetyService
 from curator.storage.queries import FileQuery
 from curator.storage.repositories.audit_repo import AuditRepository
@@ -131,7 +128,7 @@ KEEP_STRATEGIES: tuple[str, ...] = (
 
 # Match-kind values for find_duplicates (v0.30).
 MATCH_KINDS: tuple[str, ...] = (
-    "exact",  # bit-identical via xxhash3_128 (v0.28)
+    "exact",  # bit-identical via SHA-256
     "fuzzy",  # near-duplicates via MinHash-LSH on fuzzy_hash (v0.30)
 )
 
@@ -161,6 +158,10 @@ class CleanupReport:
     started_at: datetime = field(default_factory=utcnow_naive)
     completed_at: datetime | None = None
     errors: list[str] = field(default_factory=list)
+
+    def fail(self, message: str) -> None:
+        self.errors.append(message)
+        problems.note("part of the search failed", where=self.root, error=message)
 
     @property
     def count(self) -> int:
@@ -228,6 +229,17 @@ class ApplyReport:
 # CleanupService
 # ---------------------------------------------------------------------------
 
+NO_PERMANENT_DELETE = (
+    "Permanent delete is not available. Items go to the holding folder."
+)
+
+_COST_NOTES = {
+    CleanupKind.EMPTY_DIR: "empty folder; can be made again",
+    CleanupKind.BROKEN_SYMLINK: "link with no target; no content",
+    CleanupKind.JUNK_FILE: "matches a system junk pattern; rebuilt by the system",
+    CleanupKind.DUPLICATE_FILE: "identical copy kept, both SHA-256 checked just before",
+}
+
 
 class CleanupService:
     """Find + remove empty dirs, broken symlinks, junk files, duplicates.
@@ -247,8 +259,10 @@ class CleanupService:
         safety: SafetyService,
         audit: AuditRepository | None = None,
         file_repo: FileRepository | None = None,
+        retire: RetireService | None = None,
     ) -> None:
         self.safety = safety
+        self.retire = retire or RetireService()
         self.audit = audit
         self.file_repo = file_repo
 
@@ -275,17 +289,18 @@ class CleanupService:
         "delete the leaves, then check if any branches became empty.")
         """
         root_p = Path(root)
+        guard.current().refuse(root_p, is_dir=True)
         report = CleanupReport(
             kind=CleanupKind.EMPTY_DIR,
             root=str(root_p),
         )
 
         if not root_p.exists():
-            report.errors.append(f"root does not exist: {root_p}")
+            report.fail(f"root does not exist: {root_p}")
             report.completed_at = utcnow_naive()
             return report
         if not root_p.is_dir():
-            report.errors.append(f"root is not a directory: {root_p}")
+            report.fail(f"root is not a directory: {root_p}")
             report.completed_at = utcnow_naive()
             return report
 
@@ -294,7 +309,10 @@ class CleanupService:
         empty_dirs: set[str] = set()
 
         try:
-            for dirpath, dirnames, filenames in os.walk(root_p, topdown=False):
+            # Deepest folders first, so a parent of empty folders counts too.
+            for dirpath, dirnames, filenames, hidden in reversed(
+                list(guard.current().walk(root_p))
+            ):
                 p = Path(dirpath)
                 # Don't flag the root itself; cleanup never deletes the
                 # tree the user pointed us at.
@@ -310,7 +328,7 @@ class CleanupService:
                     if str((p / d).resolve()) not in empty_dirs
                 ]
 
-                if not meaningful_files and not meaningful_subdirs:
+                if not (meaningful_files or meaningful_subdirs or hidden):
                     empty_dirs.add(str(p.resolve()))
                     junk_present = [
                         f for f in filenames if f in SYSTEM_JUNK_NAMES
@@ -324,7 +342,7 @@ class CleanupService:
                         },
                     ))
         except OSError as e:
-            report.errors.append(f"os.walk failed: {e}")
+            report.fail(f"os.walk failed: {e}")
 
         report.completed_at = utcnow_naive()
         logger.debug(
@@ -346,20 +364,19 @@ class CleanupService:
         (both have is_symlink True).
         """
         root_p = Path(root)
+        guard.current().refuse(root_p, is_dir=True)
         report = CleanupReport(
             kind=CleanupKind.BROKEN_SYMLINK,
             root=str(root_p),
         )
 
         if not root_p.exists():
-            report.errors.append(f"root does not exist: {root_p}")
+            report.fail(f"root does not exist: {root_p}")
             report.completed_at = utcnow_naive()
             return report
 
         try:
-            for dirpath, dirnames, filenames in os.walk(
-                root_p, followlinks=False
-            ):
+            for dirpath, dirnames, filenames, _ in guard.current().walk(root_p):
                 p = Path(dirpath)
                 # Both files AND subdirs can be broken symlinks
                 # (a dir-symlink whose target was deleted).
@@ -381,9 +398,9 @@ class CleanupService:
                     except OSError as e:
                         # Permission or other read error on the link
                         # itself — record + move on.
-                        report.errors.append(f"{candidate}: {e}")
+                        report.fail(f"{candidate}: {e}")
         except OSError as e:
-            report.errors.append(f"os.walk failed: {e}")
+            report.fail(f"os.walk failed: {e}")
 
         report.completed_at = utcnow_naive()
         logger.debug(
@@ -410,6 +427,7 @@ class CleanupService:
         junk files (Thumbs.db, .DS_Store, desktop.ini, ~$*, *.tmp, etc.).
         """
         root_p = Path(root)
+        guard.current().refuse(root_p, is_dir=True)
         used_patterns = tuple(patterns) if patterns is not None else DEFAULT_JUNK_PATTERNS
         report = CleanupReport(
             kind=CleanupKind.JUNK_FILE,
@@ -417,12 +435,12 @@ class CleanupService:
         )
 
         if not root_p.exists():
-            report.errors.append(f"root does not exist: {root_p}")
+            report.fail(f"root does not exist: {root_p}")
             report.completed_at = utcnow_naive()
             return report
 
         try:
-            for dirpath, _dirnames, filenames in os.walk(root_p):
+            for dirpath, _dirnames, filenames, _ in guard.current().walk(root_p):
                 p = Path(dirpath)
                 for name in filenames:
                     matched = next(
@@ -443,7 +461,7 @@ class CleanupService:
                         details={"matched_pattern": matched},
                     ))
         except OSError as e:
-            report.errors.append(f"os.walk failed: {e}")
+            report.fail(f"os.walk failed: {e}")
 
         report.completed_at = utcnow_naive()
         logger.debug(
@@ -471,7 +489,7 @@ class CleanupService:
         Two match modes:
 
           * ``match_kind="exact"`` (default, v0.28): groups files by
-            ``xxhash3_128``. Bit-identical content only. Fast, accurate,
+            SHA-256. Bit-identical content only. Fast, accurate,
             zero false positives.
 
           * ``match_kind="fuzzy"`` (v0.30): groups files by MinHash-LSH
@@ -539,7 +557,7 @@ class CleanupService:
         # Pull all hashed, non-deleted files matching the source/prefix.
         try:
             query = FileQuery(
-                has_xxhash=True,
+                has_sha256=True,
                 source_ids=[source_id] if source_id else None,
                 source_path_starts_with=root_prefix,
                 deleted=False,
@@ -548,16 +566,17 @@ class CleanupService:
             )
             candidates = self.file_repo.query(query)
         except Exception as e:  # noqa: BLE001 — defensive at boundary
-            report.errors.append(f"file_repo.query failed: {e}")
+            report.fail(f"file_repo.query failed: {e}")
             report.completed_at = utcnow_naive()
             return report
 
-        # Group by xxhash3_128.
+        # Group by SHA-256. Files indexed before it was stored have none, so
+        # they are never called duplicates until they are scanned again.
         by_hash: dict[str, list[FileEntity]] = {}
         for f in candidates:
-            if f.xxhash3_128 is None:  # defensive; FileQuery filters this out
+            if f.sha256 is None:  # defensive; FileQuery filters this out
                 continue
-            by_hash.setdefault(f.xxhash3_128, []).append(f)
+            by_hash.setdefault(f.sha256, []).append(f)
 
         # For each group with >1 file, pick keeper + emit findings for the rest.
         for hash_key, group in by_hash.items():
@@ -630,7 +649,7 @@ class CleanupService:
             )
             candidates = self.file_repo.query(query)
         except Exception as e:  # noqa: BLE001
-            report.errors.append(f"file_repo.query failed: {e}")
+            report.fail(f"file_repo.query failed: {e}")
             report.completed_at = utcnow_naive()
             return report
 
@@ -646,7 +665,7 @@ class CleanupService:
         except FuzzyIndexUnavailableError:
             raise
         except Exception as e:  # noqa: BLE001
-            report.errors.append(f"FuzzyIndex init failed: {e}")
+            report.fail(f"FuzzyIndex init failed: {e}")
             report.completed_at = utcnow_naive()
             return report
 
@@ -658,7 +677,7 @@ class CleanupService:
             try:
                 index.add(entity.curator_id, entity.fuzzy_hash)
             except (ValueError, FuzzyIndexUnavailableError) as e:
-                report.errors.append(
+                report.fail(
                     f"FuzzyIndex.add failed for {entity.source_path}: {e}"
                 )
 
@@ -669,7 +688,8 @@ class CleanupService:
         for cid, entity in by_id.items():
             try:
                 neighbors = index.query(entity.fuzzy_hash)
-            except (ValueError, FuzzyIndexUnavailableError):
+            except (ValueError, FuzzyIndexUnavailableError) as e:
+                report.fail(f"FuzzyIndex.query failed for {entity.source_path}: {e}")
                 continue
             for n in neighbors:
                 if n == cid:
@@ -791,26 +811,15 @@ class CleanupService:
         *,
         use_trash: bool = True,
     ) -> ApplyReport:
-        """Perform the deletions described in ``report``.
+        """Move everything in ``report`` into the holding folder.
 
-        Args:
-            report: a :class:`CleanupReport` from one of the find_*
-                methods. The report's ``kind`` determines deletion
-                strategy:
-                  * EMPTY_DIR → ``Path.rmdir`` (system junk files
-                    are unlinked first if present so rmdir succeeds)
-                  * BROKEN_SYMLINK → ``Path.unlink``
-                  * JUNK_FILE → vendored send2trash if available and
-                    ``use_trash=True``, else ``Path.unlink``
-            use_trash: only affects junk files. When True (default),
-                files are sent to the OS Recycle Bin / Trash so the
-                user can recover them. When False (or trash unavailable),
-                files are permadeleted.
+        Each item goes through :class:`~curator.services.retire.RetireService`.
+        If that refuses or fails, the item stays and is reported FAILED; no
+        other way of removing it is tried. Duplicates are compared again by
+        SHA-256 first, so a file edited since the scan is left alone.
 
-        Returns an :class:`ApplyReport` with per-finding outcomes.
-        SafetyService is consulted on every target — REFUSE-tier paths
-        are skipped without modification. The on-disk world should
-        never see a destructive action against an OS_MANAGED path.
+        ``use_trash=False`` once meant "delete permanently". It is still
+        accepted so old callers get a clear refusal instead of a crash.
         """
         out = ApplyReport(
             kind=report.kind,
@@ -855,10 +864,12 @@ class CleanupService:
                 continue
 
             try:
-                self._delete_one(finding, target, use_trash=use_trash)
+                if not use_trash:
+                    raise RetireError(NO_PERMANENT_DELETE)
+                self._remove_one(finding, target)
             except Exception as e:
                 logger.error(
-                    "cleanup apply: delete failed for {p}: {e}",
+                    "cleanup apply: {p}: {e}",
                     p=finding.path, e=e,
                 )
                 out.results.append(ApplyResult(
@@ -890,13 +901,14 @@ class CleanupService:
                             "kind": report.kind.value,
                             "size": finding.size,
                             **finding.details,
-                            "use_trash": use_trash,
+                            "held": True,
                         },
                     )
-                except Exception as e:  # pragma: no cover — defensive
-                    logger.warning("cleanup audit log failed: {e}", e=e)
+                except Exception as e:  # noqa: BLE001
+                    problems.note(problems.NOT_LOGGED, where=finding.path, error=e)
 
         out.completed_at = utcnow_naive()
+        problems.note("an item was not removed", where=report.root, count=out.failed_count)
         logger.info(
             "cleanup apply ({k}): deleted={d} skipped={s} failed={f} in {dur:.2f}s",
             k=report.kind.value,
@@ -907,48 +919,28 @@ class CleanupService:
         )
         return out
 
-    def _delete_one(
-        self,
-        finding: CleanupFinding,
-        target: Path,
-        *,
-        use_trash: bool,
-    ) -> None:
-        """Strategy-pick deletion based on finding kind. Raises on failure."""
+    def _remove_one(self, finding: CleanupFinding, target: Path) -> None:
+        """Hand one finding to the removal door. Raises if it was not held."""
+        kept = ""
         if finding.kind == CleanupKind.EMPTY_DIR:
-            # Remove any system-junk files first so rmdir succeeds.
-            junk_present = finding.details.get("system_junk_present", []) or []
-            for junk_name in junk_present:
-                junk_path = target / junk_name
-                try:
-                    junk_path.unlink()
-                except OSError:
-                    pass  # Best effort; rmdir below may still succeed
-            target.rmdir()
-
-        elif finding.kind == CleanupKind.BROKEN_SYMLINK:
-            target.unlink()
-
-        elif finding.kind in (CleanupKind.JUNK_FILE, CleanupKind.DUPLICATE_FILE):
-            # Both junk files and duplicate files use the same
-            # send2trash-with-permadelete-fallback path. Duplicates
-            # especially benefit from trash mode — if the dedup
-            # heuristic picked the wrong keeper, the user can recover
-            # from Recycle Bin / Trash.
-            if use_trash:
-                try:
-                    from curator._vendored.send2trash import send2trash
-                    send2trash(str(target))
-                    return
-                except Exception as e:
-                    logger.debug(
-                        "send2trash failed for {p} ({e}); falling back to unlink",
-                        p=target, e=e,
-                    )
-            target.unlink()
-
-        else:
+            expected = set(finding.details.get("system_junk_present", []) or [])
+            extra = {e.name for e in target.iterdir()} - expected
+            if extra:
+                raise RetireError(f"{target} is no longer empty.")
+        elif finding.kind == CleanupKind.DUPLICATE_FILE:
+            kept = finding.details.get("kept_path") or ""
+            digest = require_identical(kept, target)
+            if finding.details.get("sha256", digest) != digest:
+                raise RetireError(f"{target} changed after it was approved.")
+        elif finding.kind not in (CleanupKind.BROKEN_SYMLINK, CleanupKind.JUNK_FILE):
             raise ValueError(f"unknown CleanupKind: {finding.kind}")
+        self.retire.retire(
+            target,
+            why=finding.details.get("why")
+            or f"cleanup {finding.kind.value}" + (f", same as {kept}" if kept else ""),
+            cost=_COST_NOTES[finding.kind],
+        )
+
 
     # ------------------------------------------------------------------
     # Index sync (v0.29)
@@ -985,10 +977,7 @@ class CleanupService:
         try:
             entity = self.file_repo.find_by_path(source_id, finding.path)
         except Exception as e:  # noqa: BLE001 — defensive at boundary
-            logger.debug(
-                "index sync: find_by_path failed for {p}: {e}",
-                p=finding.path, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=finding.path, error=e)
             return
 
         if entity is None:
@@ -1010,10 +999,7 @@ class CleanupService:
                 p=finding.path, cid=entity.curator_id,
             )
         except Exception as e:  # noqa: BLE001
-            logger.debug(
-                "index sync: mark_deleted failed for {p}: {e}",
-                p=finding.path, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=finding.path, error=e)
 
 
 __all__ = [

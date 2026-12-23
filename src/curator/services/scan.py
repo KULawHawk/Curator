@@ -50,6 +50,7 @@ from curator.services.lineage import LineageService
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.job_repo import ScanJobRepository
 from curator.storage.repositories.source_repo import SourceRepository
+from curator.services import guard, problems
 
 
 @dataclass
@@ -136,6 +137,9 @@ class ScanService:
         Returns:
             A :class:`ScanReport` with full statistics.
         """
+        # Before anything is written down: may this be scanned at all?
+        guard.current().refuse(root)
+
         options = options or {}
         started = utcnow_naive()
 
@@ -185,6 +189,7 @@ class ScanService:
             raise
         finally:
             report.completed_at = utcnow_naive()
+            problems.note("a file could not be scanned", count=report.errors)
 
         return report
 
@@ -224,6 +229,7 @@ class ScanService:
             A :class:`ScanReport` with the same shape as :meth:`scan`,
             plus ``files_deleted`` reflecting paths that vanished.
         """
+        guard.current()
         options = options or {}
         started = utcnow_naive()
 
@@ -275,6 +281,7 @@ class ScanService:
             raise
         finally:
             report.completed_at = utcnow_naive()
+            problems.note("a file could not be scanned", count=report.errors)
 
         return report
 
@@ -289,6 +296,7 @@ class ScanService:
         entities_to_process: list[FileEntity] = []
         seen: set[str] = set()
 
+        rules = guard.current()
         for raw_path in paths:
             if raw_path in seen:
                 continue  # caller may have duplicates; dedup defensively
@@ -299,6 +307,11 @@ class ScanService:
             except (TypeError, ValueError):
                 report.errors += 1
                 report.error_paths.append(str(raw_path))
+                continue
+
+            rule = rules.blocks(p)
+            if rule:
+                rules.skipped[rule] += 1
                 continue
 
             if not p.exists():
@@ -547,6 +560,7 @@ class ScanService:
         # Invalidate hashes if the file has actually changed; otherwise
         # the cached values are still correct.
         if changed:
+            existing.sha256 = None
             existing.xxhash3_128 = None
             existing.md5 = None
             existing.fuzzy_hash = None

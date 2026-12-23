@@ -142,9 +142,11 @@ class TestScan:
         self, runner, isolated_cli_db, monkeypatch,
     ):
         """Line 416: report.errors > 0 -> error row in table."""
+        from curator.services import problems
         from curator.services.scan import ScanReport, ScanService
 
         def _stub_scan(self, source_id, root, options):
+            problems.note("a file could not be scanned", count=2)
             return ScanReport(
                 job_id=uuid4(), source_id=source_id, root=root,
                 started_at=datetime(2026, 1, 1), completed_at=datetime(2026, 1, 1, 0, 0, 1),
@@ -158,7 +160,7 @@ class TestScan:
             app,
             ["--db", str(isolated_cli_db["db_path"]), "scan", "local", str(root)],
         )
-        assert result.exit_code == 0
+        assert result.exit_code == 1
         combined = result.stdout + (result.stderr or "")
         assert "errors" in combined
         assert "2" in combined
@@ -235,13 +237,13 @@ class TestPickPrimary:
 
 
 def _setup_dup_group(repos):
-    """Create 3 files with same xxhash + 2 DUPLICATE edges."""
+    """Create 3 files with same SHA-256 + 2 DUPLICATE edges."""
     repos["sources"].insert(SourceConfig(
         source_id="local", source_type="local", display_name="Local",
     ))
-    a = _add_file(repos, "local", "/a.txt", xxhash3_128="hash_dup")
-    b = _add_file(repos, "local", "/b.txt", xxhash3_128="hash_dup")
-    c = _add_file(repos, "local", "/c.txt", xxhash3_128="hash_dup")
+    a = _add_file(repos, "local", "/a.txt", sha256="hash_dup")
+    b = _add_file(repos, "local", "/b.txt", sha256="hash_dup")
+    c = _add_file(repos, "local", "/c.txt", sha256="hash_dup")
     repos["lineage"].insert(LineageEdge(
         from_curator_id=a.curator_id, to_curator_id=b.curator_id,
         edge_kind=LineageKind.DUPLICATE, confidence=1.0, detected_by="test",
@@ -285,7 +287,7 @@ class TestGroup:
         assert result.exit_code == 0
         combined = result.stdout + (result.stderr or "")
         assert "hash" in combined
-        assert "would trash" in combined.lower()
+        assert "would hold" in combined.lower()
         assert "/a.txt" in combined  # primary (shortest)
 
     def test_dry_run_json_output(self, runner, isolated_cli_db):
@@ -304,6 +306,7 @@ class TestGroup:
     def test_apply_calls_trash(self, runner, isolated_cli_db, monkeypatch):
         """Line 501-509: --apply calls rt.trash.send_to_trash on non-primary."""
         a, b, c = _setup_dup_group(isolated_cli_db)
+        monkeypatch.setattr("curator.cli.main.require_identical", lambda *_: None)
         # Stub send_to_trash to track calls
         sent = []
         from curator.services.trash import TrashService
@@ -331,12 +334,12 @@ class TestGroup:
         self, runner, isolated_cli_db,
     ):
         """Line 448: edge with file_repo.get(...) returning None, or one of
-        the files missing xxhash3_128, is `continue`-skipped."""
+        the files missing sha256, is `continue`-skipped."""
         repos = isolated_cli_db
         repos["sources"].insert(SourceConfig(
             source_id="local", source_type="local", display_name="Local",
         ))
-        # Files exist but lack xxhash3_128 -> continue path
+        # Files exist but lack sha256 -> continue path
         a = _add_file(repos, "local", "/no_hash_a.txt")
         b = _add_file(repos, "local", "/no_hash_b.txt")
         repos["lineage"].insert(LineageEdge(
@@ -360,8 +363,8 @@ class TestGroup:
         repos["sources"].insert(SourceConfig(
             source_id="local", source_type="local", display_name="Local",
         ))
-        a = _add_file(repos, "local", "/live.txt", xxhash3_128="h")
-        b = _add_file(repos, "local", "/deleted.txt", xxhash3_128="h",
+        a = _add_file(repos, "local", "/live.txt", sha256="h")
+        b = _add_file(repos, "local", "/deleted.txt", sha256="h",
                       deleted_at=datetime(2026, 1, 1))
         repos["lineage"].insert(LineageEdge(
             from_curator_id=a.curator_id, to_curator_id=b.curator_id,
@@ -380,6 +383,7 @@ class TestGroup:
     def test_apply_trash_error_logged(self, runner, isolated_cli_db, monkeypatch):
         """Lines 510-511: TrashError caught + logged to stderr, continues."""
         _setup_dup_group(isolated_cli_db)
+        monkeypatch.setattr("curator.cli.main.require_identical", lambda *_: None)
         from curator.services.trash import TrashService, TrashError
 
         def _stub_send_raise(self, curator_id, *, reason, actor):
@@ -392,8 +396,9 @@ class TestGroup:
             ["--db", str(isolated_cli_db["db_path"]), "group", "--apply",
              "--keep", "shortest_path"],
         )
-        # Should NOT exit non-zero — errors are logged and the loop continues
-        assert result.exit_code == 0
+        # Every file is tried, and the command says it did not finish.
+        assert result.exit_code == 1
+        assert "0 duplicate file(s) moved to holding" in result.stdout
         combined = result.stdout + (result.stderr or "")
         assert "simulated trash failure" in combined
 

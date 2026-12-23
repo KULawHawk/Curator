@@ -27,6 +27,7 @@ files, Google Drive, etc.
 from __future__ import annotations
 
 import hashlib
+import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -42,6 +43,7 @@ from curator.storage.repositories.hash_cache_repo import (
     CachedHash,
     HashCacheRepository,
 )
+from curator.services import guard, problems
 
 
 PREFIX_BYTES = 4096
@@ -90,6 +92,13 @@ class HashPipelineStats:
     errors: int = 0
 
 
+def _same_file(a: FileEntity, b: FileEntity) -> bool:
+    try:
+        return os.path.samefile(a.source_path, b.source_path)
+    except OSError:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # HashPipeline
 # ---------------------------------------------------------------------------
@@ -99,7 +108,7 @@ class HashPipeline:
 
     Phase Alpha behavior:
         * For batches of files that share a size+prefix+suffix bucket,
-          we compute the full xxhash3_128 / md5 / fuzzy_hash on each one
+          we compute the full sha256 / xxhash3_128 / md5 / fuzzy_hash on each one
           and let downstream lineage detection compare them.
         * For files alone in their size bucket, we still compute the
           full hash (a single-file scan still wants change detection).
@@ -130,11 +139,17 @@ class HashPipeline:
         Modifies entities in-place AND returns the same list. Stats
         come back as the second tuple element.
         """
+        rules = guard.current()
         stats = HashPipelineStats(files_seen=len(files))
 
-        # Stage 1: group by size.
+        # Stage 1: group by size. Guarded files and PDFs without permission
+        # are never opened, so they keep their name and size but get no hash.
         by_size: dict[int, list[FileEntity]] = defaultdict(list)
         for f in files:
+            rule = rules.open_rule(f.source_path)
+            if rule:
+                rules.skipped[rule] += 1
+                continue
             by_size[f.size].append(f)
 
         for size, group in by_size.items():
@@ -176,8 +191,9 @@ class HashPipeline:
 
         # Propagate hashes to hardlink siblings.
         for rep in representatives:
-            siblings = hardlink_siblings.get(self._inode_key(rep), [])
+            siblings = hardlink_siblings.get(str(rep.curator_id), [])
             for sib in siblings:
+                sib.sha256 = rep.sha256
                 sib.xxhash3_128 = rep.xxhash3_128
                 sib.md5 = rep.md5
                 sib.fuzzy_hash = rep.fuzzy_hash
@@ -185,24 +201,28 @@ class HashPipeline:
     def _dedup_by_inode(
         self,
         files: list[FileEntity],
-    ) -> tuple[list[FileEntity], dict[tuple, list[FileEntity]]]:
+    ) -> tuple[list[FileEntity], dict[str, list[FileEntity]]]:
         """Group by inode within source. Returns (representatives, siblings).
 
         ``representatives`` has one entry per unique (source_id, inode);
-        ``siblings`` maps that key to the OTHER entries that share it.
+        ``siblings`` maps a representative's curator_id to the OTHER
+        entries that are the same file.
         Files without an inode are each their own representative.
         """
         groups: dict[tuple, list[FileEntity]] = defaultdict(list)
         for f in files:
             key = self._inode_key(f)
+            # File numbers repeat on different drives, so ask the system too.
+            if groups[key] and not _same_file(groups[key][0], f):
+                key = ("other-drive", str(f.curator_id))
             groups[key].append(f)
 
         reps: list[FileEntity] = []
-        siblings: dict[tuple, list[FileEntity]] = {}
-        for key, members in groups.items():
+        siblings: dict[str, list[FileEntity]] = {}
+        for members in groups.values():
             reps.append(members[0])
             if len(members) > 1:
-                siblings[key] = members[1:]
+                siblings[str(members[0].curator_id)] = members[1:]
         return reps, siblings
 
     @staticmethod
@@ -264,7 +284,7 @@ class HashPipeline:
     # ------------------------------------------------------------------
 
     def _full_hash(self, files: list[FileEntity], *, stats: HashPipelineStats) -> None:
-        """Compute xxhash3_128 + md5 + (optional) fuzzy_hash for each file."""
+        """Compute SHA-256 + xxhash3_128 + md5 + (optional) fuzzy_hash for each file."""
         for f in files:
             try:
                 self._full_hash_one(f, stats=stats)
@@ -281,17 +301,19 @@ class HashPipeline:
             file.source_id, file.source_path,
             mtime=file.mtime, size=file.size,
         )
-        if cached is not None and cached.xxhash3_128 is not None:
+        if cached is not None and cached.sha256 and cached.xxhash3_128:
+            file.sha256 = cached.sha256
             file.xxhash3_128 = cached.xxhash3_128
             file.md5 = cached.md5
             file.fuzzy_hash = cached.fuzzy_hash
             stats.cache_hits += 1
             return
 
-        # Single-pass read: compute xxhash3 and md5 simultaneously while
+        # Single-pass read: compute every fingerprint at once while
         # also accumulating content for the (optional) fuzzy hash.
         xxh = xxhash.xxh3_128()
         md5h = hashlib.md5()
+        sha = hashlib.sha256()
         accumulator: Optional[bytearray] = None
         wants_fuzzy = (
             _ppdeep_hash is not None
@@ -305,18 +327,20 @@ class HashPipeline:
         for chunk in self._read_chunks(file):
             xxh.update(chunk)
             md5h.update(chunk)
+            sha.update(chunk)
             if accumulator is not None:
                 accumulator.extend(chunk)
             bytes_read += len(chunk)
 
         file.xxhash3_128 = xxh.hexdigest()
         file.md5 = md5h.hexdigest()
+        file.sha256 = sha.hexdigest()
         if accumulator is not None and _ppdeep_hash is not None:
             try:
                 file.fuzzy_hash = _ppdeep_hash(bytes(accumulator))
                 stats.fuzzy_hashes_computed += 1
-            except Exception as e:  # pragma: no cover — defensive
-                logger.warning("fuzzy hash failed for {p}: {e}", p=file.source_path, e=e)
+            except Exception as e:  # noqa: BLE001
+                problems.note("a similarity fingerprint was not made", where=file.source_path, error=e)
                 file.fuzzy_hash = None
 
         stats.bytes_read += bytes_read
@@ -333,6 +357,7 @@ class HashPipeline:
                 md5=file.md5,
                 fuzzy_hash=file.fuzzy_hash,
                 computed_at=utcnow_naive(),
+                sha256=file.sha256,
             )
         )
 
@@ -343,8 +368,9 @@ class HashPipeline:
     def _read_chunks(self, file: FileEntity) -> Iterator[bytes]:
         """Iterate over a file's bytes via ``curator_source_read_bytes``.
 
-        Emits chunks of ``self.chunk_size`` until EOF (or until the
-        source plugin returns a short read indicating end of file).
+        Emits chunks until ``file.size`` bytes have been read. A short piece is
+        not the end of the file; a file that ends early, or is longer than the
+        scan saw, raises, so no fingerprint is stored for part of a file.
         """
         offset = 0
         while True:
@@ -360,15 +386,13 @@ class HashPipeline:
                 raise RuntimeError(
                     f"No source plugin owns source_id={file.source_id!r}"
                 )
-            if not chunk:
-                # EOF
+            if chunk:
+                yield chunk
+                offset += len(chunk)
+            if offset == file.size:
                 return
-            yield chunk
-            offset += len(chunk)
-            if len(chunk) < self.chunk_size:
-                # Short read = EOF for the local source plugin (and most
-                # cloud sources too).
-                return
+            if not chunk or offset > file.size:
+                raise OSError(f"read {offset} bytes of a file listed as {file.size}")
 
     def _read_segment(self, file: FileEntity, offset: int, length: int) -> bytes:
         """Read a single segment via the source plugin."""

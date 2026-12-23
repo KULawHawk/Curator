@@ -7,12 +7,9 @@ defs + exception classes were touched by prior tests).
 
 from __future__ import annotations
 
-import os
-import sys
 from datetime import datetime
-from pathlib import Path
 from unittest.mock import MagicMock
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
@@ -21,31 +18,17 @@ from curator.models import (
     BundleEntity, BundleMembership, FileEntity, TrashRecord,
 )
 from curator.models.results import ConfirmationResult
-from curator.services import trash as trash_mod
 from curator.services.trash import (
     FileNotFoundError as TrashFileNotFoundError,
     NotInTrashError,
     RestoreImpossibleError,
     RestoreVetoed,
-    Send2TrashUnavailableError,
     TrashError,
     TrashService,
     TrashVetoed,
 )
 
-
-# ---------------------------------------------------------------------------
-# send2trash import fallback chain (lines 60-64)
-# ---------------------------------------------------------------------------
-
-
-# NOTE: send2trash import fallback (lines 60-64) is annotated
-# `# pragma: no cover` in the source. Testing via importlib.reload
-# poisons class identity for the test file's captured imports
-# (after reload, Send2TrashUnavailableError is a new class object
-# and pytest.raises against the old class fails). The import chain
-# is a defensive boundary for users missing the vendored copy
-# and is exercised at import time by the deployment environment.
+pytestmark = pytest.mark.usefixtures("working_door")
 
 
 # ---------------------------------------------------------------------------
@@ -82,20 +65,9 @@ def _trash_service(repos, plugin_manager):
 
 
 class TestSendToTrashFailures:
-    def test_send2trash_unavailable_raises(self, repos, local_source, plugin_manager, monkeypatch):
-        """Line 154-158: when _send2trash is None, raises Send2TrashUnavailableError."""
-        monkeypatch.setattr(trash_mod, "_send2trash", None)
-        svc = _trash_service(repos, plugin_manager)
-        f = FileEntity(
-            source_id="local", source_path="/x", size=1, mtime=utcnow_naive(),
-        )
-        repos.files.insert(f)
-        with pytest.raises(Send2TrashUnavailableError):
-            svc.send_to_trash(f.curator_id, reason="test")
 
     def test_file_not_in_index_raises(self, repos, local_source, plugin_manager, monkeypatch):
         """Line 161-162: when file_repo.get returns None, raises FileNotFoundError."""
-        monkeypatch.setattr(trash_mod, "_send2trash", MagicMock())
         svc = _trash_service(repos, plugin_manager)
         with pytest.raises(TrashFileNotFoundError):
             svc.send_to_trash(uuid4(), reason="test")
@@ -104,7 +76,6 @@ class TestSendToTrashFailures:
         self, repos, local_source, plugin_manager, file_in_index, monkeypatch,
     ):
         """Lines 165-169: pre-trash hook veto raises TrashVetoed."""
-        monkeypatch.setattr(trash_mod, "_send2trash", MagicMock())
         # Replace pm.hook.curator_pre_trash to return a veto
         veto = ConfirmationResult(allow=False, plugin="test_plugin", reason="nope")
         plugin_manager.hook = MagicMock()
@@ -114,19 +85,15 @@ class TestSendToTrashFailures:
         with pytest.raises(TrashVetoed, match="test_plugin"):
             svc.send_to_trash(file_in_index.curator_id, reason="test")
 
-    def test_send2trash_failure_raises_trash_error(
+    def test_refused_removal_raises_trash_error(
         self, repos, local_source, plugin_manager, file_in_index, monkeypatch,
     ):
-        """Lines 186-193: send2trash raising -> TrashError + nothing persisted."""
-        def _bad_s2t(path):
-            raise OSError("trash denied")
-
-        monkeypatch.setattr(trash_mod, "_send2trash", _bad_s2t)
+        """The door refuses (no such file) -> TrashError + nothing persisted."""
         plugin_manager.hook = MagicMock()
         plugin_manager.hook.curator_pre_trash = MagicMock(return_value=[])
 
         svc = _trash_service(repos, plugin_manager)
-        with pytest.raises(TrashError, match="Failed to send to OS trash"):
+        with pytest.raises(TrashError, match="did not complete"):
             svc.send_to_trash(file_in_index.curator_id, reason="test")
         # File still in index, no TrashRecord
         assert repos.files.get(file_in_index.curator_id) is not None
@@ -135,20 +102,13 @@ class TestSendToTrashFailures:
 
 class TestSendToTrashHappyPath:
     def test_full_trash_flow(
-        self, repos, local_source, plugin_manager, file_in_index, monkeypatch,
+        self, repos, local_source, plugin_manager, file_in_index, tmp_path,
+        working_door,
     ):
-        """Lines 172-231: full happy path through trash flow."""
-        trashed_paths = []
-
-        def _fake_s2t(path):
-            trashed_paths.append(path)
-
-        monkeypatch.setattr(trash_mod, "_send2trash", _fake_s2t)
-        # Make _derive_os_trash_location return None (cross-platform)
-        monkeypatch.setattr(
-            TrashService, "_derive_os_trash_location",
-            lambda self, p: None,
-        )
+        """Held, recorded, and marked deleted in the index."""
+        real = tmp_path / "a.txt"
+        real.write_text("x")
+        file_in_index.source_path = str(real)
         plugin_manager.hook = MagicMock()
         plugin_manager.hook.curator_pre_trash = MagicMock(return_value=[])
         plugin_manager.hook.curator_post_trash = MagicMock(return_value=[])
@@ -169,8 +129,7 @@ class TestSendToTrashHappyPath:
         )
         assert record.curator_id == file_in_index.curator_id
         assert record.reason == "testing"
-        # send2trash was called
-        assert trashed_paths == ["/a.txt"]
+        assert working_door == [(str(real), "testing")]
         # Bundle snapshot includes the membership
         assert len(record.bundle_memberships_snapshot) == 1
         # Flex snapshot includes the attr
@@ -235,7 +194,7 @@ class TestRestoreFailures:
         plugin_manager.hook.curator_pre_restore = MagicMock(return_value=[])
 
         svc = _trash_service(repos, plugin_manager)
-        with pytest.raises(RestoreImpossibleError, match="No OS trash location"):
+        with pytest.raises(RestoreImpossibleError, match="holding folder"):
             svc.restore(file_in_index.curator_id)
 
     def test_restore_from_os_trash_failure_wraps_in_impossible(
@@ -398,63 +357,6 @@ class TestPreVetoHelpers:
 
 
 # ---------------------------------------------------------------------------
-# _derive_os_trash_location (lines 422-441)
-# ---------------------------------------------------------------------------
-
-
-class TestDeriveOsTrashLocation:
-    def test_non_windows_returns_none(self, repos, local_source, plugin_manager, monkeypatch):
-        """Line 422-423: non-win32 platforms return None."""
-        monkeypatch.setattr(sys, "platform", "linux")
-        svc = _trash_service(repos, plugin_manager)
-        assert svc._derive_os_trash_location("/anything") is None
-
-    def test_recycle_bin_import_failure_returns_none(
-        self, repos, local_source, plugin_manager, monkeypatch,
-    ):
-        """Lines 428-429: recycle_bin import fails -> None."""
-        monkeypatch.setattr(sys, "platform", "win32")
-        monkeypatch.setitem(
-            sys.modules, "curator._vendored.send2trash.win.recycle_bin", None,
-        )
-        svc = _trash_service(repos, plugin_manager)
-        assert svc._derive_os_trash_location("/anything") is None
-
-    def test_returns_content_path_when_entry_found(
-        self, repos, local_source, plugin_manager, monkeypatch,
-    ):
-        """Lines 431-441: find_in_recycle_bin returns entry -> return content_path."""
-        monkeypatch.setattr(sys, "platform", "win32")
-
-        # Inject a fake recycle_bin module
-        import types
-        fake_mod = types.ModuleType("curator._vendored.send2trash.win.recycle_bin")
-        fake_entry = MagicMock()
-        fake_entry.content_path = Path("/Recycle.Bin/$R12345.ext")
-        fake_mod.find_in_recycle_bin = MagicMock(return_value=fake_entry)
-
-        # Need to add parent modules too
-        monkeypatch.setitem(sys.modules, "curator._vendored.send2trash.win.recycle_bin", fake_mod)
-
-        svc = _trash_service(repos, plugin_manager)
-        result = svc._derive_os_trash_location("/orig/path")
-        assert "Recycle.Bin" in result or "$R12345" in result
-
-    def test_returns_none_when_entry_not_found(
-        self, repos, local_source, plugin_manager, monkeypatch,
-    ):
-        """Lines 439-440: find_in_recycle_bin returns None."""
-        monkeypatch.setattr(sys, "platform", "win32")
-        import types
-        fake_mod = types.ModuleType("curator._vendored.send2trash.win.recycle_bin")
-        fake_mod.find_in_recycle_bin = MagicMock(return_value=None)
-        monkeypatch.setitem(sys.modules, "curator._vendored.send2trash.win.recycle_bin", fake_mod)
-
-        svc = _trash_service(repos, plugin_manager)
-        assert svc._derive_os_trash_location("/orig/path") is None
-
-
-# ---------------------------------------------------------------------------
 # _restore_from_os_trash (lines 451-467)
 # ---------------------------------------------------------------------------
 
@@ -480,35 +382,3 @@ class TestRestoreFromOsTrash:
         svc._restore_from_os_trash(str(trash_file), str(target))
         assert target.read_text() == "data"
         assert not trash_file.exists()
-
-    def test_index_companion_removed_if_exists(
-        self, repos, local_source, plugin_manager, tmp_path,
-    ):
-        """Lines 461-467: companion $I file is deleted after restore."""
-        trash_file = tmp_path / "trash" / "$R123.txt"
-        trash_file.parent.mkdir()
-        trash_file.write_text("data")
-        companion = tmp_path / "trash" / "$I123.txt"
-        companion.write_text("meta")
-
-        target = tmp_path / "restored.txt"
-
-        svc = _trash_service(repos, plugin_manager)
-        svc._restore_from_os_trash(str(trash_file), str(target))
-        assert target.exists()
-        assert not companion.exists()  # companion was cleaned up
-
-    def test_missing_index_companion_skipped(
-        self, repos, local_source, plugin_manager, tmp_path,
-    ):
-        """Lines 461-467: missing $I companion is silently skipped."""
-        trash_file = tmp_path / "trash" / "$R123.txt"
-        trash_file.parent.mkdir()
-        trash_file.write_text("data")
-        # No $I companion exists
-
-        target = tmp_path / "restored.txt"
-
-        svc = _trash_service(repos, plugin_manager)
-        svc._restore_from_os_trash(str(trash_file), str(target))
-        assert target.exists()

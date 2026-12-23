@@ -1,4 +1,4 @@
-"""Trash service — dual-trash with restore registry.
+"""Trash service — holding folder plus restore registry.
 
 DESIGN.md §10.
 
@@ -8,9 +8,8 @@ When a file is trashed, Curator does FIVE things atomically:
      (``curator_pre_trash`` returning ``ConfirmationResult(allow=False)``).
   2. **Snapshot metadata** — bundle memberships, flex attrs, hash. These
      go into the :class:`TrashRecord` so restore can reverse exactly.
-  3. **Send to OS trash** — Windows Recycle Bin / macOS Trash / Linux
-     freedesktop trash, via ``send2trash``. The OS handles the actual
-     bytes.
+  3. **Move to holding** — :mod:`curator.services.retire`. If that is
+     refused or fails, nothing else happens.
   4. **Insert TrashRecord row** — Curator's authoritative restore record.
   5. **Soft-delete the file row** — set ``deleted_at = now()``.
      Lineage edges and (now-detached) bundle memberships are preserved
@@ -24,17 +23,14 @@ Restore reverses these steps: pre-restore hook → restore from OS trash
 (if location known) → reactivate file row → restore bundle memberships
 + flex attrs from snapshot → delete trash record → post-restore hook.
 
-**send2trash availability**
-Phase Alpha imports the (eventual) vendored copy first, then PyPI's
-``send2trash``, then fails fast if neither is installed. We do NOT
-silently fall back to ``os.remove`` — that would destroy data without
-a restore path. Better to refuse than to delete.
+Files held since the holding folder replaced the Recycle Bin have no
+recorded location; they are put back by hand from the folder's ledger.
+Restoring here works only for older records that do have one.
 """
 
 from __future__ import annotations
 
 import os
-import sys
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -49,19 +45,9 @@ from curator.storage.repositories.audit_repo import AuditRepository
 from curator.storage.repositories.bundle_repo import BundleRepository
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.trash_repo import TrashRepository
-
-
-# ---------------------------------------------------------------------------
-# send2trash availability check
-# ---------------------------------------------------------------------------
-_send2trash = None
-try:
-    from curator._vendored.send2trash import send2trash as _send2trash  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover -- vendored copy ships with Curator; this fallback chain only triggers in environments where the vendored module has been deleted/missing
-    try:
-        from send2trash import send2trash as _send2trash  # type: ignore[import-not-found]
-    except ImportError:
-        _send2trash = None
+from curator.services import guard, problems
+from curator.services.retire import RetireError, RetireService
+from curator.services.scratch import rename_no_clobber
 
 
 # ---------------------------------------------------------------------------
@@ -92,10 +78,6 @@ class FileNotFoundError(TrashError):
     """The file row doesn't exist in Curator's index."""
 
 
-class Send2TrashUnavailableError(TrashError):
-    """send2trash isn't installed; we refuse to trash without it."""
-
-
 # ---------------------------------------------------------------------------
 # TrashService
 # ---------------------------------------------------------------------------
@@ -117,12 +99,14 @@ class TrashService:
         trash_repo: TrashRepository,
         bundle_repo: BundleRepository,
         audit_repo: AuditRepository,
+        retire: RetireService | None = None,
     ):
         self.pm = plugin_manager
         self.files = file_repo
         self.trash = trash_repo
         self.bundles = bundle_repo
         self.audit = audit_repo
+        self.retire = retire or RetireService()
 
     # ------------------------------------------------------------------
     # Trash
@@ -140,7 +124,7 @@ class TrashService:
         Steps:
             1. Pre-trash plugin hook (may veto).
             2. Snapshot bundle memberships + flex attrs.
-            3. send2trash on the file (Windows Recycle Bin / macOS Trash / etc.).
+            3. Move the file into the holding folder.
             4. Insert TrashRecord.
             5. Mark file row deleted_at = now().
             6. Post-trash plugin hook.
@@ -148,15 +132,9 @@ class TrashService:
 
         Raises:
             FileNotFoundError: no file row for ``curator_id``.
-            Send2TrashUnavailableError: send2trash not importable.
+            TrashError: the file could not be held; nothing changed.
             TrashVetoed: a plugin returned ConfirmationResult(allow=False).
         """
-        if _send2trash is None:
-            raise Send2TrashUnavailableError(
-                "send2trash is not available. Install it (pip install send2trash) or "
-                "wait for the vendored copy in Step 8 before trashing files."
-            )
-
         file = self.files.get(curator_id)
         if file is None:
             raise FileNotFoundError(f"No file with curator_id={curator_id}")
@@ -179,18 +157,16 @@ class TrashService:
         ]
         attrs_snapshot = dict(file.flex)
 
-        # Step 3: send to OS trash
+        # Step 3: move into holding. The ledger there records the location.
         try:
-            _send2trash(file.source_path)
-            os_trash_location = self._derive_os_trash_location(file.source_path)
-        except Exception as e:
-            # If send2trash fails, we have NOT modified anything yet —
-            # bail without inserting a TrashRecord or marking deleted.
-            logger.error(
-                "send2trash failed for {p}: {e}",
-                p=file.source_path, e=e,
+            self.retire.retire(
+                file.source_path, why=reason, cost="asked for by " + actor,
             )
-            raise TrashError(f"Failed to send to OS trash: {e}") from e
+        except (RetireError, OSError) as e:
+            # Nothing in the index has changed yet, so stop here.
+            logger.error("not confirmed held: {p}: {e}", p=file.source_path, e=e)
+            raise TrashError(f"Moving to holding did not complete: {e}") from e
+        os_trash_location = None
 
         # Step 4: insert TrashRecord
         record = TrashRecord(
@@ -212,8 +188,8 @@ class TrashService:
         # Step 6: post-trash hook (notification only; no return value used)
         try:
             self.pm.hook.curator_post_trash(trash_record=record)
-        except Exception as e:  # pragma: no cover — defensive
-            logger.warning("post_trash hook raised: {e}", e=e)
+        except Exception as e:  # noqa: BLE001
+            problems.note("a follow-up step failed", where="post_trash", error=e)
 
         # Step 7: audit log
         self.audit.log(
@@ -273,15 +249,12 @@ class TrashService:
                 f"Plugin {veto.plugin} vetoed restore: {veto.reason or '(no reason given)'}"
             )
 
-        # Restore from OS trash (Phase Alpha: only supported when
-        # os_trash_location is recorded — currently always None on
-        # Windows because send2trash doesn't return the new location).
+        # Held files are put back by hand from the ledger. Only records from
+        # older versions carry a Recycle Bin location.
         if record.os_trash_location is None:
             raise RestoreImpossibleError(
-                "No OS trash location recorded for this file. "
-                "Restore manually from the system Recycle Bin / Trash, "
-                "then run `curator scan` to re-index. "
-                "(Phase Alpha limitation; future versions will track this.)"
+                "This file is in the holding folder. Its ledger (LEDGER.md) "
+                "shows where. Move it back by hand, then run `curator scan`."
             )
 
         try:
@@ -316,11 +289,8 @@ class TrashService:
                         confidence=m.get("confidence", 1.0),
                     )
                 )
-            except Exception as e:  # pragma: no cover — defensive
-                logger.warning(
-                    "couldn't restore bundle membership {bid}: {e}",
-                    bid=m.get("bundle_id"), e=e,
-                )
+            except Exception as e:  # noqa: BLE001
+                problems.note("a bundle membership was not restored", where=m.get("bundle_id"), error=e)
 
         # Remove the trash record
         self.trash.delete(curator_id)
@@ -328,8 +298,8 @@ class TrashService:
         # Post-restore hook
         try:
             self.pm.hook.curator_post_restore(file=file)
-        except Exception as e:  # pragma: no cover
-            logger.warning("post_restore hook raised: {e}", e=e)
+        except Exception as e:  # noqa: BLE001
+            problems.note("a follow-up step failed", where="post_restore", error=e)
 
         # Audit
         self.audit.log(
@@ -370,9 +340,8 @@ class TrashService:
         """Run pre-trash hooks; return the first veto, or None."""
         try:
             results = self.pm.hook.curator_pre_trash(file=file, reason=reason)
-        except Exception as e:  # pragma: no cover — defensive
-            logger.warning("pre_trash hook raised: {e}", e=e)
-            return None
+        except Exception as e:  # noqa: BLE001 -- a check that broke has not said yes
+            return ConfirmationResult(allow=False, reason=f"a check failed: {e}", plugin="pre_trash")
         for r in results:
             if r is not None and not r.allow:
                 return r
@@ -387,86 +356,27 @@ class TrashService:
             results = self.pm.hook.curator_pre_restore(
                 trash_record=record, target_path=target_path
             )
-        except Exception as e:  # pragma: no cover
-            logger.warning("pre_restore hook raised: {e}", e=e)
-            return None
+        except Exception as e:  # noqa: BLE001
+            return ConfirmationResult(allow=False, reason=f"a check failed: {e}", plugin="pre_restore")
         for r in results:
             if r is not None and not r.allow:
                 return r
         return None
 
     # ------------------------------------------------------------------
-    # Internal: OS trash interaction (Phase Alpha local-only)
+    # Internal: restore records made by older versions
     # ------------------------------------------------------------------
 
-    def _derive_os_trash_location(self, original_path: str) -> str | None:
-        """Find the file's location inside the OS Recycle Bin (Q14, Windows).
-
-        Called immediately after :func:`send2trash` returns, so the file
-        has just been moved into the Recycle Bin. We scan the same-drive
-        ``$Recycle.Bin`` folder, parse every ``$IXXXXXX.ext`` metadata
-        file, and find the most recently deleted one whose recorded
-        original path matches.
-
-        Returns the absolute path of the corresponding ``$RXXXXXX.ext``
-        content file, or ``None`` if:
-
-          * we're not on Windows (mac/Linux trash tracking is Phase Beta+),
-          * no matching entry was found (file went somewhere unexpected),
-          * the recycle-bin reader module couldn't be imported.
-
-        ``None`` triggers the same Phase Alpha fallback behaviour as
-        before: ``restore`` raises :class:`RestoreImpossibleError` and
-        the user restores manually + re-scans.
-        """
-        if sys.platform != "win32":
-            return None
-        try:
-            from curator._vendored.send2trash.win.recycle_bin import (
-                find_in_recycle_bin,
-            )
-        except ImportError:
-            return None
-
-        try:
-            entry = find_in_recycle_bin(original_path)
-        except Exception as e:  # pragma: no cover — defensive
-            logger.warning(
-                "recycle-bin lookup failed for {p}: {e}",
-                p=original_path, e=e,
-            )
-            return None
-        if entry is None:
-            return None
-        return str(entry.content_path)
-
     def _restore_from_os_trash(self, os_location: str, target_path: str) -> None:
-        """Move a file from OS trash back to ``target_path``.
+        """Move a file from the OS trash back to ``target_path``.
 
-        On Windows, ``os_location`` is the ``$RXXXXXX.ext`` file inside
-        ``<drive>:\\$Recycle.Bin\\<SID>\\``. We rename it to the target,
-        then delete the matching ``$IXXXXXX.ext`` metadata file so the
-        Recycle Bin stays consistent.
+        Refuses if anything is already there. The Recycle Bin's own small
+        ``$I`` record is left alone.
         """
         if not os.path.exists(os_location):
             raise RestoreImpossibleError(
                 f"OS trash location {os_location} doesn't exist on disk"
             )
+        guard.current().refuse(target_path, is_dir=False)
         os.makedirs(os.path.dirname(target_path), exist_ok=True)
-        os.replace(os_location, target_path)
-
-        # Best-effort: delete the matching $I metadata so the bin stays clean.
-        # Failure here doesn't fail the restore — the file is back where it
-        # belongs and that's what matters.
-        index_companion = os.path.join(
-            os.path.dirname(os_location),
-            os.path.basename(os_location).replace("$R", "$I", 1),
-        )
-        try:
-            if os.path.exists(index_companion):
-                os.remove(index_companion)
-        except OSError as e:  # pragma: no cover — cosmetic
-            logger.debug(
-                "couldn't remove $I companion {i}: {e}",
-                i=index_companion, e=e,
-            )
+        rename_no_clobber(os_location, target_path)

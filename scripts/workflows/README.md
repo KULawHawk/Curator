@@ -3,7 +3,7 @@
 Double-clickable batch workflows that combine multiple `curator` CLI commands
 into common multi-step operations. Always cautious: every destructive action
 asks for explicit confirmation, and every change is reversible via the
-Recycle Bin.
+holding folder.
 
 ## Available workflows
 
@@ -31,15 +31,9 @@ e.g. `.\02_find_duplicates.ps1 -Keep newest`).
 
 ## Reversibility
 
-Every destructive action goes through the OS Recycle Bin. Nothing is
-permanently deleted unless you empty the bin manually. To restore an
-individual file Curator trashed, use:
-
-```powershell
-curator restore <curator_id> --apply
-```
-
-Find the `curator_id` via `curator audit -n 50` (look for `trash` actions).
+Every destructive action goes through the holding folder. Nothing is
+deleted. The folder's `LEDGER.md` shows where each file came from; to put one
+back, move it by hand and run `curator scan`.
 
 ## Common parameters
 
@@ -52,7 +46,7 @@ Curator's CLI is powerful but composing common multi-step workflows
 (scan → group → review → apply) is awkward to do manually. These
 scripts capture the workflows as one-click operations while keeping
 all the safety rails (plan-mode preview, explicit confirmations,
-audit log, recycle bin reversibility).
+audit log, holding folder).
 
 The GUI eventually subsumes these (see `docs/design/GUI_V2_DESIGN.md`),
 but until that ships, these scripts are the click-to-run interface.

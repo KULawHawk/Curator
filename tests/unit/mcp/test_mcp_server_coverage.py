@@ -21,6 +21,8 @@ import pytest
 
 import curator.mcp.server as server_mod
 
+pytestmark = pytest.mark.usefixtures("claude_connection_on")
+
 
 # ---------------------------------------------------------------------------
 # _has_configured_keys (85-88)

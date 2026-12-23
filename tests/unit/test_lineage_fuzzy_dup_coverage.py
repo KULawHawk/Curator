@@ -34,7 +34,7 @@ def _make_entity(
     *,
     curator_id: UUID,
     fuzzy_hash: str | None = "3:abc:def",
-    xxhash: str | None = None,
+    sha256: str | None = None,
 ) -> FileEntity:
     return FileEntity(
         curator_id=curator_id,
@@ -43,7 +43,7 @@ def _make_entity(
         size=10,
         mtime=NOW,
         fuzzy_hash=fuzzy_hash,
-        xxhash3_128=xxhash,
+        sha256=sha256,
     )
 
 
@@ -135,19 +135,19 @@ def test_returns_none_for_same_curator_id(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_returns_none_when_xxhash_matches(monkeypatch):
+def test_returns_none_when_sha256_matches(monkeypatch):
     # Lines 74-75: lineage_hash_dup owns exact-match edges; we skip.
     monkeypatch.setattr(lfd, "_compare", lambda a, b: 100)
     plugin = lfd.Plugin()
     a = _make_entity(
         curator_id=UUID("11111111-1111-1111-1111-111111111111"),
         fuzzy_hash="3:abc:def",
-        xxhash="same_xxhash",
+        sha256="same_sha256",
     )
     b = _make_entity(
         curator_id=UUID("22222222-2222-2222-2222-222222222222"),
         fuzzy_hash="3:abc:def",
-        xxhash="same_xxhash",
+        sha256="same_sha256",
     )
     assert plugin.curator_compute_lineage(file_a=a, file_b=b) is None
 

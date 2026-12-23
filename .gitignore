@@ -64,3 +64,7 @@ Github/*.zip
 # OS-level junk
 desktop.ini
 $RECYCLE.BIN/
+
+# The private guard files never go in any repository (examples: docs/guard/)
+guard_names.tsv
+protected_folders.txt

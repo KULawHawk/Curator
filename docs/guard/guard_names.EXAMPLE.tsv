@@ -1,0 +1,12 @@
+# guard-format: 1
+# list-version: example-2026-12-23
+rule_id	kind	value	applies_to	note
+n001	substr	fluxcapacitor	any	made-up substring rule
+n002	substr	quokkapen	dir	made-up folder-only substring rule
+n003	token	xyzzy	any	made-up whole-token rule
+n004	ext	.qzk	file	made-up extension rule
+n005	prefix	.mxenv	file	made-up file prefix rule
+n006	glob	*plugh*	any	made-up glob rule
+n007	name_exact	hidden-quokka	dir	made-up pruned folder
+n008	dir	Grue Cellar	dir	made-up folder name; guards everything under it
+n009	any	zorkmid	any	same as dir

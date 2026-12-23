@@ -15,8 +15,8 @@ Subcommand groups:
   * ``curator lineage <id-or-path>``         — show edges for a file
   * ``curator bundles ...``                  — bundle subcommands
   * ``curator sources ...``                  — source registration & toggling
-  * ``curator trash <id-or-path> [--apply]`` — send to OS trash
-  * ``curator restore <id> [--apply]``       — restore from OS trash
+  * ``curator trash <id-or-path> [--apply]`` — move to the holding folder
+  * ``curator restore <id> [--apply]``       — restore an old trash record
   * ``curator audit [--since/--actor/...]``  — query audit log
   * ``curator watch [SOURCE]``               — watch local sources for FS events
   * ``curator safety check <path>``          — inspect a path for organize-safety concerns
@@ -24,9 +24,9 @@ Subcommand groups:
   * ``curator organize <source> --stage <dir>`` — actually move SAFE proposals into staging
   * ``curator organize <source> --apply``    — actually move SAFE proposals into target_root (final)
   * ``curator organize-revert <stage_dir>``  — undo a previous --stage or --apply operation
-  * ``curator cleanup empty-dirs <root>``    — find empty directories (--apply removes)
-  * ``curator cleanup broken-symlinks <root>`` — find broken symlinks (--apply unlinks)
-  * ``curator cleanup junk <root>``          — find platform junk files (--apply trashes)
+  * ``curator cleanup empty-dirs <root>``    — find empty directories (--apply moves them to holding)
+  * ``curator cleanup broken-symlinks <root>`` — find broken symlinks (--apply moves them to holding)
+  * ``curator cleanup junk <root>``          — find platform junk files (--apply moves them to holding)
   * ``curator doctor``                       — integrity / health check
 
 Global options live on the root callback: ``--config`` (path to
@@ -41,6 +41,7 @@ they print what *would* happen.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from datetime import datetime, timedelta
 from curator._compat.datetime import utcnow_naive
@@ -52,8 +53,9 @@ import typer
 from loguru import logger
 from rich.console import Console
 from rich.table import Table
+from typer.core import TyperGroup
 
-from curator import __version__
+from curator import __version__, build_policy
 from curator.cli.runtime import CuratorRuntime, build_runtime
 from curator.cli.util import CHECK, CROSS, ARROW, LARROW, ELLIPSIS, BLOCK, WARN, SUPER2, build_csv_writer, safe_glyphs
 from curator.config import Config
@@ -66,12 +68,16 @@ from curator.services import (
     NotInTrashError,
     OrganizePlan,
     RestoreImpossibleError,
-    Send2TrashUnavailableError,
     StageOutcome,
     StageReport,
     TrashError,
     TrashVetoed,
 )
+from curator.services.cleanup import NO_PERMANENT_DELETE
+from curator.services import guard, problems
+from curator.services.guard import GuardedPathError, GuardError
+from curator.services.override import FREES_NOTHING, OverrideError
+from curator.services.retire import RetireError, require_identical
 from curator.storage.queries import FileQuery
 
 
@@ -79,9 +85,34 @@ from curator.storage.queries import FileQuery
 # App + sub-apps
 # ---------------------------------------------------------------------------
 
+class _GuardedGroup(TyperGroup):
+    """Turns a guard refusal in any command into one line and exit code 3."""
+
+    def invoke(self, ctx):
+        problems.reset()
+        code = 0
+        try:
+            result = super().invoke(ctx)
+        except (GuardError, GuardedPathError) as e:
+            typer.echo(f"error: {e}", err=True)
+            raise typer.Exit(code=3) from e
+        except problems.StepFailed as e:
+            typer.echo(f"FAIL: {e}", err=True)
+            raise typer.Exit(code=1) from e
+        except typer.Exit as e:
+            code, result = e.exit_code, None
+        found = problems.found()
+        for what, count in found.items():
+            typer.echo(f"INCOMPLETE: {what} ({count})", err=True)
+        if code or found:
+            raise typer.Exit(code=code or 1)
+        return result
+
+
 app = typer.Typer(
     name="curator",
     help="Curator: organize, dedupe, and reason about files across sources.",
+    cls=_GuardedGroup,
     no_args_is_help=True,
     add_completion=False,
 )
@@ -150,6 +181,28 @@ def callback(
         False, "--no-color",
         help="Disable color output.",
     ),
+    guard_dir: Optional[Path] = typer.Option(
+        None, "--guard-dir",
+        help="Folder holding the two private guard files. Without it (or "
+             "CURATOR_GUARD_DIR) no files are read.",
+        file_okay=False,
+    ),
+    roots_file: Optional[Path] = typer.Option(
+        None, "--roots-file",
+        help="List of approved folders and files, one per line. Nothing else "
+             "is listed. Or set CURATOR_ROOTS_FILE.",
+        dir_okay=False,
+    ),
+    hash_roots_file: Optional[Path] = typer.Option(
+        None, "--hash-roots-file",
+        help="Same, for what may also be opened and hashed. Or set "
+             "CURATOR_HASH_ROOTS_FILE.",
+        dir_okay=False,
+    ),
+    hash_pdf: bool = typer.Option(
+        False, "--hash-pdf",
+        help="Allow PDFs to be opened in this run.",
+    ),
     version: Optional[bool] = typer.Option(
         None, "--version",
         callback=_version_callback,
@@ -167,6 +220,10 @@ def callback(
         json_output=json_output,
         no_color=no_color,
         verbosity=verbosity,
+        guard_dir=guard_dir,
+        hash_pdf=hash_pdf,
+        roots_file=roots_file,
+        hash_roots_file=hash_roots_file,
     )
     ctx.obj = runtime
 
@@ -252,6 +309,7 @@ def inspect(
             "extension": file.extension,
             "file_type": file.file_type,
             "file_type_confidence": file.file_type_confidence,
+            "sha256": file.sha256,
             "xxhash3_128": file.xxhash3_128,
             "md5": file.md5,
             "fuzzy_hash": file.fuzzy_hash,
@@ -280,6 +338,8 @@ def inspect(
     console.print(f"  [dim]mtime[/]      {file.mtime}")
     console.print(f"  [dim]extension[/]  {file.extension}")
     console.print(f"  [dim]file_type[/]  {file.file_type} (confidence {file.file_type_confidence:.2f})")
+    if file.sha256:
+        console.print(f"  [dim]sha256[/]     {file.sha256}")
     if file.xxhash3_128:
         console.print(f"  [dim]xxhash3_128[/] {file.xxhash3_128}")
     if file.md5:
@@ -324,6 +384,7 @@ def scan(
     """Scan a source root, hash files, detect lineage."""
     rt: CuratorRuntime = ctx.obj
 
+    guard.current().refuse(root)  # before its name is printed anywhere
     if not root.exists():
         raise _err_exit(rt, f"Path does not exist: {root}")
 
@@ -338,6 +399,7 @@ def scan(
         root=str(root),
         options=options,
     )
+    left_out = dict(guard.current().skipped)
 
     if rt.json_output:
         _emit_json(rt, {
@@ -356,6 +418,7 @@ def scan(
             "classifications_assigned": report.classifications_assigned,
             "lineage_edges_created": report.lineage_edges_created,
             "errors": report.errors,
+            "left_out": left_out,
         })
         return
 
@@ -371,6 +434,8 @@ def scan(
     table.add_row("bytes read",       f"{report.bytes_read:,}")
     table.add_row("classifications",  f"{report.classifications_assigned:,}")
     table.add_row("lineage edges",    f"{report.lineage_edges_created:,}")
+    for rule, count in sorted(left_out.items()):
+        table.add_row(f"left out ({rule})", f"{count:,}")
     if report.errors:
         table.add_row("[bold red]errors", f"[bold red]{report.errors}")
     console.print(table)
@@ -392,7 +457,7 @@ def group(
         help="Strategy for selecting primary: oldest|newest|shortest_path|longest_path.",
     ),
 ):
-    """Find groups of duplicate files (same xxhash) and optionally trash extras."""
+    """Find groups of duplicate files (same SHA-256) and optionally trash extras."""
     rt: CuratorRuntime = ctx.obj
     console = _console(rt)
 
@@ -403,9 +468,11 @@ def group(
         # We don't have hash directly on the edge; resolve via files.
         f_from = rt.file_repo.get(e.from_curator_id)
         f_to = rt.file_repo.get(e.to_curator_id)
-        if not f_from or not f_to or not f_from.xxhash3_128:
+        if not f_from or not f_to or not f_from.sha256:
             continue
-        h = f_from.xxhash3_128
+        if f_from.sha256 != f_to.sha256:
+            continue  # one of them has changed since the edge was made
+        h = f_from.sha256
         groups.setdefault(h, set()).update([e.from_curator_id, e.to_curator_id])
 
     if not groups:
@@ -428,6 +495,22 @@ def group(
         would_trash_total += len(non_primary)
         resolved_groups.append((h, primary, non_primary))
 
+    held: list[str] = []
+    not_held: dict[str, str] = {}
+    if apply:
+        for _h, primary, dups in resolved_groups:
+            for f in dups:
+                try:
+                    require_identical(primary.source_path, f.source_path)
+                    rt.trash.send_to_trash(
+                        f.curator_id,
+                        reason=f"duplicate of {primary.source_path}",
+                        actor="cli.group",
+                    )
+                    held.append(f.source_path)
+                except (TrashError, RetireError, OSError) as e:
+                    not_held[f.source_path] = str(e)
+
     if rt.json_output:
         _emit_json(rt, {
             "groups": [
@@ -444,30 +527,30 @@ def group(
             ],
             "would_trash": would_trash_total,
             "applied": apply,
+            "held": held,
+            "not_held": not_held,
         })
     else:
         for h, primary, dups in resolved_groups:
             console.print(f"[bold]hash[/] {h[:16]}{ELLIPSIS} [dim]({len(dups) + 1} files)[/]")
             console.print(f"  [green]keep:[/]    {primary.source_path}")
             for f in dups:
-                marker = "[red]trash:[/]" if apply else "[yellow]would trash:[/]"
+                marker = (
+                    "[yellow]would hold:[/]" if not apply
+                    else "[red]left in place:[/]" if f.source_path in not_held
+                    else "[green]held:[/]"
+                )
                 console.print(f"  {marker} {f.source_path}")
         console.print(
-            f"\n{would_trash_total} duplicate file(s) "
-            f"{'trashed' if apply else 'would be trashed'}."
+            f"\n{len(held)} duplicate file(s) moved to holding."
+            if apply else
+            f"\n{would_trash_total} duplicate file(s) would be moved to holding."
         )
 
-    if apply:
-        for h, primary, dups in resolved_groups:
-            for f in dups:
-                try:
-                    rt.trash.send_to_trash(
-                        f.curator_id,
-                        reason=f"duplicate of {primary.source_path}",
-                        actor="cli.group",
-                    )
-                except (TrashError, Send2TrashUnavailableError) as e:
-                    _err_console(rt).print(f"[red]{CROSS}[/] {f.source_path}: {e}")
+    for path, why in not_held.items():
+        _err_console(rt).print(f"[red]{CROSS}[/] {path}: {why}")
+    if not_held:
+        raise typer.Exit(code=1)
 
 
 def _pick_primary(files, strategy: str):
@@ -1298,9 +1381,9 @@ def trash(
     ctx: typer.Context,
     identifier: str = typer.Argument(..., help="curator_id or path."),
     reason: str = typer.Option("manual", "--reason", "-r"),
-    apply: bool = typer.Option(False, "--apply", help="Actually send to OS trash."),
+    apply: bool = typer.Option(False, "--apply", help="Actually move to the holding folder."),
 ):
-    """Send a file to the OS trash (snapshots metadata for restore)."""
+    """Move a file to the holding folder (snapshots its metadata first)."""
     rt: CuratorRuntime = ctx.obj
     file = _resolve_file(rt, identifier)
     if file is None:
@@ -1317,8 +1400,6 @@ def trash(
 
     try:
         record = rt.trash.send_to_trash(file.curator_id, reason=reason, actor="cli.trash")
-    except Send2TrashUnavailableError as e:
-        raise _err_exit(rt, str(e))
     except TrashVetoed as e:
         raise _err_exit(rt, str(e))
     except TrashError as e:
@@ -1591,6 +1672,7 @@ def watch(
                             )
                 except Exception as e:
                     err.print(f"[red]scan_paths failed: {e}[/]")
+                    problems.note("a changed file was not scanned", error=e)
                     # Don't exit — keep watching.
     except KeyboardInterrupt:
         if not rt.json_output:
@@ -1634,16 +1716,14 @@ def doctor(ctx: typer.Context):
         except ImportError:
             console.print("  ppdeep:    [yellow]missing[/] (fuzzy hashing disabled)")
 
-    try:
-        from curator._vendored import send2trash  # noqa: F401
-        console.print("  send2trash: [green]vendored[/]")
-    except ImportError:
-        try:
-            import send2trash  # noqa: F401
-            console.print("  send2trash: [green]installed[/] (PyPI)")
-        except ImportError:
-            console.print("  send2trash: [red]missing[/] (trash will refuse)")
-            issues.append("send2trash not available")
+    if build_policy.HOLD:
+        console.print("  hold:      [yellow]in force[/] (no files are read)")
+    console.print(f"  guard:     {guard.status()}")
+    retire = rt.cleanup.retire
+    if retire.tool_path and retire.holding_root and retire.base:
+        console.print(f"  removal:   [green]holding folder[/] {retire.holding_root}")
+    else:
+        console.print("  removal:   [yellow]not set up[/] (nothing can be removed)")
 
     # Index stats
     n_files = rt.file_repo.count()
@@ -1903,6 +1983,10 @@ def organize(
 
     # v0.32: --enrich-mb wires a MusicBrainzClient into OrganizeService.
     if enrich_mb:
+        if not build_policy.NETWORK_FEATURES:
+            raise _err_exit(
+                rt, build_policy.OFF_MESSAGE.format(feature="MusicBrainz lookup"), code=2,
+            )
         if organize_type != "music":
             _err_console(rt).print(
                 "[red]--enrich-mb only applies with --type music[/]"
@@ -2321,7 +2405,8 @@ def _render_cleanup_report(
             console.print(f"  [red]·[/] {e}")
 
     if report.count == 0:
-        console.print("[green]Nothing to clean up.[/]")
+        if not problems.found():
+            console.print("[green]Nothing to clean up.[/]")
     else:
         console.print(
             "\n[dim]This is a plan preview. Add [bold]--apply[/bold] "
@@ -2397,28 +2482,33 @@ def _run_cleanup(
     *,
     report_factory,
     apply_flag: bool,
-    use_trash: bool = True,
+    no_trash: bool = False,
 ) -> None:
     """Shared driver for the three cleanup subcommands.
 
     Builds the :class:`CleanupReport` via ``report_factory()``, prints
     it (or its JSON), and optionally runs apply.
     """
+    if no_trash:
+        # Old scripts may still pass --no-trash; stop before doing anything.
+        raise _err_exit(rt, NO_PERMANENT_DELETE, code=2)
     report = report_factory()
     apply_report = None
     if apply_flag:
-        apply_report = rt.cleanup.apply(report, use_trash=use_trash)
+        apply_report = rt.cleanup.apply(report)
+    failed = apply_report is not None and apply_report.failed_count > 0
 
     if rt.json_output:
         out = {"plan": _cleanup_report_to_dict(report)}
         if apply_report is not None:
             out["apply"] = _cleanup_apply_to_dict(apply_report)
         typer.echo(json.dumps(out, indent=2, default=str))
-        return
-
-    _render_cleanup_report(rt, report)
-    if apply_report is not None:
-        _render_cleanup_apply(rt, apply_report)
+    else:
+        _render_cleanup_report(rt, report)
+        if apply_report is not None:
+            _render_cleanup_apply(rt, apply_report)
+    if failed:
+        raise typer.Exit(code=1)
 
 
 @cleanup_app.command("empty-dirs")
@@ -2427,7 +2517,7 @@ def cleanup_empty_dirs(
     root: Path = typer.Argument(..., help="Directory to walk."),
     apply: bool = typer.Option(
         False, "--apply",
-        help="Actually rmdir the empty directories. Default is plan-only.",
+        help="Move the empty directories to holding. Default is plan-only.",
     ),
     strict: bool = typer.Option(
         False, "--strict",
@@ -2440,9 +2530,9 @@ def cleanup_empty_dirs(
     (Thumbs.db, .DS_Store, desktop.ini, etc.) are also flagged as
     effectively empty. Pass ``--strict`` for a zero-entry-only rule.
 
-    With ``--apply``, junk files inside are unlinked first, then the
-    directory is rmdir'd. The walk is bottom-up so directories that
-    become empty after their children are removed are also caught.
+    With ``--apply``, each directory is moved to the holding folder with
+    any junk files inside it. A directory that has gained other files
+    since the walk is left alone.
     """
     rt: CuratorRuntime = ctx.obj
     _run_cleanup(
@@ -2460,14 +2550,13 @@ def cleanup_broken_symlinks(
     root: Path = typer.Argument(..., help="Directory to walk."),
     apply: bool = typer.Option(
         False, "--apply",
-        help="Actually unlink the broken symlinks. Default is plan-only.",
+        help="Move the broken symlinks to holding. Default is plan-only.",
     ),
 ):
     """Find symlinks under ``root`` whose targets no longer exist.
 
     Catches both true symlinks and (on Windows) junctions. With
-    ``--apply``, ``Path.unlink`` is called on each — the link itself
-    is removed, the (nonexistent) target is unaffected.
+    ``--apply``, each link itself is moved to the holding folder.
     """
     rt: CuratorRuntime = ctx.obj
     _run_cleanup(
@@ -2483,18 +2572,15 @@ def cleanup_junk(
     root: Path = typer.Argument(..., help="Directory to walk."),
     apply: bool = typer.Option(
         False, "--apply",
-        help="Actually delete the junk files. Default is plan-only.",
+        help="Move the junk files to holding. Default is plan-only.",
     ),
-    no_trash: bool = typer.Option(
-        False, "--no-trash",
-        help="Permadelete instead of sending to Recycle Bin / Trash.",
-    ),
+    no_trash: bool = typer.Option(False, "--no-trash", hidden=True),
 ):
     """Find platform junk files (Thumbs.db, .DS_Store, desktop.ini, etc.).
 
     Uses a curated set of glob patterns matched against file basenames.
-    With ``--apply``, files go to the OS Recycle Bin / Trash by default
-    (recoverable). Pass ``--no-trash`` to permadelete.
+    With ``--apply``, files are moved to the holding folder. Nothing is
+    deleted.
 
     SafetyService is consulted on every target — REFUSE-tier paths
     (under OS_MANAGED registries) are skipped without touching the
@@ -2505,7 +2591,7 @@ def cleanup_junk(
         rt,
         report_factory=lambda: rt.cleanup.find_junk_files(root),
         apply_flag=apply,
-        use_trash=not no_trash,
+        no_trash=no_trash,
     )
 
 
@@ -2537,7 +2623,7 @@ def _render_duplicate_report(
         f"\n[bold]Cleanup (duplicate file, {mode_label})[/] under [cyan]{report.root}[/]"
     )
 
-    # Group findings by dupset_id (the xxhash3_128).
+    # Group findings by dupset_id (the SHA-256).
     groups: dict[str, list] = {}
     keepers: dict[str, tuple[str, str]] = {}  # dupset_id -> (kept_path, kept_reason)
     for f in report.findings:
@@ -2585,11 +2671,12 @@ def _render_duplicate_report(
             console.print(f"  [red]·[/] {e}")
 
     if n_dupes == 0:
-        console.print("[green]No duplicates found.[/]")
+        if not problems.found():
+            console.print("[green]No duplicates found.[/]")
     else:
         console.print(
             "\n[dim]This is a plan preview. Add [bold]--apply[/bold] to "
-            "send the duplicates to the Recycle Bin / Trash. The keeper "
+            "move the duplicates to the holding folder. The keeper "
             "in each set is left untouched.[/]"
         )
 
@@ -2621,7 +2708,7 @@ def cleanup_duplicates(
     match_kind: str = typer.Option(
         "exact", "--match-kind",
         help="How to match duplicates: 'exact' (default, bit-identical via "
-             "xxhash3_128) or 'fuzzy' (near-duplicates via MinHash-LSH on "
+             "SHA-256) or 'fuzzy' (near-duplicates via MinHash-LSH on "
              "fuzzy_hash; catches re-encoded media). Fuzzy mode has higher "
              "false-positive risk -- always review the plan output.",
     ),
@@ -2633,15 +2720,19 @@ def cleanup_duplicates(
     ),
     apply: bool = typer.Option(
         False, "--apply",
-        help="Actually delete the duplicates (keepers untouched). "
+        help="Move the duplicates to holding (keepers untouched). "
              "Default is plan-only.",
     ),
-    no_trash: bool = typer.Option(
-        False, "--no-trash",
-        help="Permadelete instead of sending to Recycle Bin / Trash. "
-             "NOT RECOMMENDED for duplicates -- the trash is your safety "
-             "net if dedup picks the wrong keeper.",
+    blocked_job: Optional[str] = typer.Option(
+        None, "--blocked-job",
+        help="Name a job that has no room. If free space is below your "
+             "floor, this writes a batch for a second agent to review.",
     ),
+    batch: Optional[str] = typer.Option(
+        None, "--batch",
+        help="Show the approval card for a reviewed batch.",
+    ),
+    no_trash: bool = typer.Option(False, "--no-trash", hidden=True),
 ):
     """Find duplicate files in the index and propose removing all but one.
 
@@ -2649,7 +2740,7 @@ def cleanup_duplicates(
     filesystem walk, no rehashing. Files must have been previously
     scanned + hashed via ``curator scan`` to appear here.
 
-    Default match mode is ``exact`` (bit-identical via xxhash3_128).
+    Default match mode is ``exact`` (bit-identical via SHA-256).
     Use ``--match-kind fuzzy`` to find near-duplicates via MinHash-LSH
     on fuzzy_hash (re-encoded JPEGs, re-compressed MP3s, re-OCR'd PDFs).
     Fuzzy mode has higher false-positive risk -- always review the plan
@@ -2659,24 +2750,84 @@ def cleanup_duplicates(
     least-nested location wins (most-"intentional" location). Override
     with ``--keep-strategy`` and/or ``--keep-under``.
 
-    With ``--apply``, the duplicates (NOT the keepers) are sent to the
-    OS Recycle Bin / Trash via the same vendored send2trash used by
-    ``cleanup junk``. SafetyService is consulted on every target.
+    With ``--apply``, both files of each pair are read again; only an
+    identical copy (NOT the keeper) is moved to the holding folder, so
+    fuzzy matches are never removed. SafetyService is consulted on every
+    target.
     """
     rt: CuratorRuntime = ctx.obj
-    _run_cleanup(
-        rt,
-        report_factory=lambda: rt.cleanup.find_duplicates(
+    if batch is not None and (apply or blocked_job is not None or rt.json_output):
+        raise _err_exit(rt, "--batch shows a card for a person and goes alone.", code=2)
+    if blocked_job is not None and (apply or match_kind != "exact"):
+        raise _err_exit(rt, "--blocked-job works with exact matches and without --apply.", code=2)
+    if batch is not None:
+        _show_card(rt, batch)
+        return
+    found: list[CleanupReport] = []
+
+    def find() -> CleanupReport:
+        found.append(rt.cleanup.find_duplicates(
             source_id=source,
             root_prefix=root,
             keep_strategy=keep_strategy,
             keep_under=keep_under,
             match_kind=match_kind,
             similarity_threshold=similarity_threshold,
-        ),
-        apply_flag=apply,
-        use_trash=not no_trash,
-    )
+        ))
+        return found[0]
+    _run_cleanup(rt, report_factory=find, apply_flag=apply, no_trash=no_trash)
+    if blocked_job is not None:
+        try:
+            made = rt.override.propose(found[0], blocked_job)
+        except OverrideError as e:
+            raise _err_exit(rt, str(e)) from e
+        if made is not None:
+            typer.echo(
+                f"Batch {made.id}: {len(made.items)} files, for the blocked job "
+                f"{made.blocked_job!r}. It needs a second agent's review.\n{FREES_NOTHING}",
+                err=rt.json_output,
+            )
+
+
+def _is_console(stream) -> bool:
+    """A window a person can read or type in, not a file, a pipe or nothing."""
+    try:
+        if not stream.isatty():
+            return False
+        if os.name != "nt":
+            return True
+        import ctypes  # Windows also calls the empty device "NUL" a terminal
+        import msvcrt
+        mode = ctypes.c_ulong()
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        return bool(ctypes.windll.kernel32.GetConsoleMode(
+            ctypes.c_void_p(handle), ctypes.byref(mode)))
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _at_a_console() -> bool:
+    return _is_console(sys.stdin) and _is_console(sys.stdout)
+
+
+def _show_card(rt: CuratorRuntime, batch_id: str) -> None:
+    try:
+        if not _at_a_console():
+            raise OverrideError("The card needs a real console, with nothing piped in or out.")
+        card = rt.override.card(batch_id)
+        typer.echo(card.text)
+
+        def ask(code: str) -> str | None:
+            typer.echo(f"\nCode for this batch, this time only: {code}")
+            try:
+                return input("Type the code: ")
+            except EOFError:
+                return None
+        result = rt.override.approve(card, ask)
+    except OverrideError as e:
+        raise _err_exit(rt, str(e)) from e
+    _render_cleanup_apply(rt, result)
+    typer.echo(FREES_NOTHING)
 
 
 # ===========================================================================
@@ -2972,17 +3123,16 @@ def migrate_cmd(
         "skip", "--on-conflict",
         help="Destination-collision policy. 'skip' (default) preserves "
              "v1.2.0 behavior. 'fail' aborts the migration on the first "
-             "collision. 'overwrite-with-backup' renames existing dst "
-             "to <name>.curator-backup-<UTC-iso8601><ext> then proceeds. "
+             "collision. 'overwrite-with-backup' is no longer available "
+             "and skips the file. "
              "'rename-with-suffix' migrates to <name>.curator-N<ext> "
              "(N in [1, 9999]) instead. Cross-source collisions support "
-             "skip+fail; overwrite/rename modes degrade to skip with a "
-             "warning (no atomic-rename hook in the source plugin "
-             "contract yet). Phase 3 P2.",
+             "every mode. Phase 3 P2.",
     ),
     no_autostrip: bool = typer.Option(
         False, "--no-autostrip",
-        help="v1.7.35: opt out of the v1.7.29 auto-strip behavior for "
+        help="Has no effect in this build: moves into a shared source are "
+             "off. v1.7.35: opt out of the v1.7.29 auto-strip behavior for "
              "migrations to a destination source with share_visibility="
              "'public'. Default (without this flag): when dst is public "
              "and a MetadataStripper is wired, every successfully migrated "
@@ -2999,7 +3149,7 @@ def migrate_cmd(
         help="--keep-source: dst created+verified, src untouched, index "
              "NOT updated. The next 'curator scan' picks up dst as a "
              "new file. Default --trash-source: index re-pointed + src "
-             "sent to OS trash. Phase 2.",
+             "moved to the holding folder. Phase 2.",
     ),
     include_caution: bool = typer.Option(
         False, "--include-caution",
@@ -3475,10 +3625,14 @@ def _render_migration_report(
     moves = report.moves
     moved = [
         m for m in moves
-        if m.outcome and m.outcome.value in ("moved", "copied")
+        if m.outcome and m.outcome.value.startswith(("moved", "copied"))
     ]
     skipped = [m for m in moves if m.outcome and m.outcome.value.startswith("skipped")]
-    failed = [m for m in moves if m.outcome and m.outcome.value in ("failed", "hash_mismatch")]
+    failed = [
+        m for m in moves
+        if m.outcome and m.outcome.value.startswith(("failed", "hash_mismatch"))
+    ]
+    problems.note("a file was not moved", count=len(failed))
 
     if console is None:  # pragma: no cover -- defensive default: CLI always passes console=console. Lesson #91.
         console = _console(rt)
@@ -3510,7 +3664,10 @@ def _render_migration_report(
     action_word = "copied" if keep_source else "applied"
     moved_label = "COPIED" if keep_source else "MOVED"
     duration = report.duration_seconds or 0.0
-    heading = f"\n[bold green]Migration {action_word}[/] in {duration:.2f}s"
+    heading = (
+        f"\n[bold red]Migration INCOMPLETE[/] after {duration:.2f}s" if problems.found()
+        else f"\n[bold green]Migration {action_word}[/] in {duration:.2f}s"
+    )
     if job_id is not None:
         heading += f"  [dim](job {job_id})[/]"
     console.print(heading)
@@ -5164,7 +5321,10 @@ def audit_export_cmd(
                 rt,
                 f"refusing to write to a .db file: {out_path}. Use a .jsonl, .csv, or .txt extension.",
             )
-        out_handle = open(out_path, "w", encoding="utf-8", newline="")
+        try:
+            out_handle = open(out_path, "x", encoding="utf-8", newline="")
+        except FileExistsError:
+            raise _err_exit(rt, f"{out_path} already exists; choose a new name.")
 
     try:
         if fmt == "jsonl":

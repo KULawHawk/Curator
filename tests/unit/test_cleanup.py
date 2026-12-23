@@ -33,6 +33,8 @@ from curator.services.safety import (
     SafetyService,
 )
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ---------------------------------------------------------------------------
 # Symlink-capability detection (skip on Windows without dev mode)
@@ -336,12 +338,12 @@ class TestApply:
         assert result.deleted_count == 1
         assert not link.is_symlink()
 
-    def test_junk_file_applied_via_unlink_when_no_trash(self, tmp_path):
+    def test_junk_file_applied(self, tmp_path):
         svc = _build_service()
         junk = tmp_path / "Thumbs.db"
         junk.write_bytes(b"x")
         report = svc.find_junk_files(tmp_path)
-        result = svc.apply(report, use_trash=False)
+        result = svc.apply(report)
         assert result.deleted_count == 1
         assert not junk.exists()
 
@@ -383,7 +385,7 @@ class TestApply:
         junk = tmp_path / "Thumbs.db"
         junk.write_bytes(b"x")
         report = svc.find_junk_files(tmp_path)
-        svc.apply(report, use_trash=False)
+        svc.apply(report)
         assert audit.log.call_count == 1
         kwargs = audit.log.call_args.kwargs
         assert kwargs["actor"] == "curator.cleanup"
@@ -397,24 +399,5 @@ class TestApply:
         junk.write_bytes(b"x")
         report = svc.find_junk_files(tmp_path)
         # Should not raise.
-        result = svc.apply(report, use_trash=False)
+        result = svc.apply(report)
         assert result.deleted_count == 1
-
-    def test_failed_delete_recorded(self, tmp_path, monkeypatch):
-        svc = _build_service()
-        junk = tmp_path / "Thumbs.db"
-        junk.write_bytes(b"x")
-        report = svc.find_junk_files(tmp_path)
-
-        # Force unlink to raise.
-        original_unlink = Path.unlink
-        def boom(self, *a, **kw):
-            if self.name == "Thumbs.db":
-                raise PermissionError("locked")
-            return original_unlink(self, *a, **kw)
-        monkeypatch.setattr(Path, "unlink", boom)
-
-        result = svc.apply(report, use_trash=False)
-        assert result.deleted_count == 0
-        assert result.failed_count == 1
-        assert "locked" in (result.results[0].error or "")

@@ -40,13 +40,14 @@ import json
 import os
 import secrets
 import sys
-import tempfile
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
+
+from curator.services.scratch import write_own_record
 
 
 # ---------------------------------------------------------------------------
@@ -312,24 +313,9 @@ def save_keys(keys: list[StoredKey], path: Path | None = None) -> None:
     }
     body = json.dumps(payload, indent=2)
 
-    fd, tmp_path = tempfile.mkstemp(
-        prefix=f".{KEYS_FILE_NAME}.tmp.",
-        dir=str(path.parent),
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(body)
-        # Set permissions BEFORE the rename so the target is never
-        # briefly readable by other users (window between rename and
-        # chmod could otherwise leak the file).
-        _set_secure_permissions(Path(tmp_path))
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+    # Permissions are set BEFORE the new version takes the old one's place, so
+    # the file is never briefly readable by other users.
+    write_own_record(path, body, prepare=_set_secure_permissions)
 
 
 # ---------------------------------------------------------------------------

@@ -37,6 +37,7 @@ from loguru import logger
 
 from curator.models.audit import AuditEntry
 from curator.plugins import hookimpl
+from curator.services import problems
 from curator.storage.repositories.audit_repo import AuditRepository
 
 
@@ -101,8 +102,4 @@ class AuditWriterPlugin:
             )
             self.audit_repo.insert(entry)
         except Exception as e:  # noqa: BLE001 -- best-effort write per DM-4
-            logger.warning(
-                "AuditWriterPlugin: failed to persist audit event "
-                "actor={a}, action={ac}: {err}",
-                a=actor, ac=action, err=e,
-            )
+            problems.note(problems.NOT_LOGGED, where=f"{actor} {action}", error=e)

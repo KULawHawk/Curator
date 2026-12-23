@@ -48,6 +48,7 @@ from curator.models.types import (
     FileStat,
     SourcePluginInfo,
 )
+from curator.build_policy import require_network
 from curator.plugins.hookspecs import hookimpl
 
 if TYPE_CHECKING:
@@ -98,6 +99,8 @@ def _build_drive_client(config: dict[str, Any]):
     plugin's hook methods call this lazily so a misconfigured account
     doesn't crash plugin registration.
     """
+    require_network("Google Drive")
+
     from pydrive2.auth import GoogleAuth
     from pydrive2.drive import GoogleDrive
 
@@ -412,7 +415,7 @@ class Plugin:
             return None
 
     # ------------------------------------------------------------------
-    # Delete (= move to Drive trash; Drive's native trash works for us)
+    # Delete: always refused
     # ------------------------------------------------------------------
 
     @hookimpl
@@ -424,19 +427,9 @@ class Plugin:
     ) -> bool | None:
         if not self._owns(source_id):
             return None
-        client = self._get_or_build_client(source_id, options={})
-        if client is None:
-            return None
-        try:
-            f = client.CreateFile({"id": file_id})
-            if to_trash:
-                f.Trash()
-            else:
-                f.Delete()
-            return True
-        except Exception as e:
-            logger.error("gdrive delete failed for {fid}: {e}", fid=file_id, e=e)
-            return False
+        # Drive has no holding folder, so nothing can be removed from it.
+        logger.error("gdrive delete is not available: {fid} left alone", fid=file_id)
+        return False
 
     # ------------------------------------------------------------------
     # Move \u2014 Phase Gamma
@@ -474,13 +467,7 @@ class Plugin:
         ``overwrite=False`` (default), raises ``FileExistsError`` if a
         sibling with the same title already exists in the parent (Drive
         permits duplicate titles in a folder, so we check explicitly).
-        With ``overwrite=True``, the existing sibling is sent to Drive's
-        trash before the rename proceeds.
-
-        Used by Tracer Phase 4's cross-source
-        ``--on-conflict=overwrite-with-backup`` flow to rename existing
-        destination files out of the way before the new cross-source
-        write.
+        ``overwrite=True`` does not change that: Curator never replaces a file.
 
         Note on atomicity: Drive's metadata patch is server-atomic
         (single API call), but the existence check + rename pair is
@@ -505,7 +492,7 @@ class Plugin:
         # Determine parent for sibling-collision check.
         parents = f.get("parents") or []
         parent_id = parents[0].get("id") if parents else None
-        if not overwrite and parent_id:
+        if parent_id:
             try:
                 # Drive query: same parent, same title, not trashed.
                 # Escape single quotes in the title for the query.
@@ -528,31 +515,7 @@ class Plugin:
             if colliders:
                 raise FileExistsError(
                     f"gdrive source rename: a file titled {new_name!r} "
-                    f"already exists in parent {parent_id}; pass "
-                    f"overwrite=True to replace"
-                )
-        elif overwrite and parent_id:
-            # Send any colliding siblings to Drive trash before renaming.
-            try:
-                escaped = new_name.replace("'", r"\'")
-                q = (
-                    f"'{parent_id}' in parents "
-                    f"and title='{escaped}' "
-                    f"and trashed=false"
-                )
-                siblings = client.ListFile({"q": q}).GetList()
-                for s in siblings:
-                    if s.get("id") != file_id:
-                        try:
-                            s.Trash()
-                        except Exception as e:
-                            logger.warning(
-                                "gdrive rename overwrite: failed to trash collider {sid}: {e}",
-                                sid=s.get("id"), e=e,
-                            )
-            except Exception as e:
-                logger.warning(
-                    "gdrive rename overwrite: sibling cleanup failed: {e}", e=e,
+                    f"already exists in parent {parent_id}"
                 )
         # Patch the title.
         f["title"] = new_name
@@ -593,10 +556,10 @@ class Plugin:
             name: file title.
             data: bytes to upload.
             mtime: ignored upstream (Drive sets server-side).
-            overwrite: if False, refuses when a file with the same
-                title already exists in parent_id. If True, trashes the
-                existing copy first (Drive permits duplicate titles, so
-                we must check explicitly).
+            overwrite: refuses when a file with the same
+                title already exists in parent_id (Drive permits
+                duplicate titles, so we must check explicitly). True
+                does not change that.
         """
         if not self._owns(source_id):
             return None
@@ -628,22 +591,11 @@ class Plugin:
             )
             existing = []
 
-        if existing and not overwrite:
+        if existing:
             raise FileExistsError(
                 f"gdrive write: a file titled {name!r} already exists in "
-                f"folder {target_parent!r}; pass overwrite=True to replace"
+                f"folder {target_parent!r}"
             )
-        if existing and overwrite:
-            for old in existing:
-                try:
-                    old_file = client.CreateFile({"id": old["id"]})
-                    old_file.Trash()
-                except Exception as e:
-                    logger.warning(
-                        "gdrive write: failed to trash existing {fid}: {e}",
-                        fid=old.get("id"), e=e,
-                    )
-
         try:
             new_file = client.CreateFile({
                 "title": name,

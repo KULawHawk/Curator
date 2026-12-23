@@ -19,24 +19,26 @@ counters atomically.
 
 The core discipline per Atrium Constitution Principle 2
 (Hash-Verify-Before-Move): for every file we relocate, we triple-check
-*source-absent + destination-present + hash-match* BEFORE trashing the
+*source-absent + destination-present + hash-match* BEFORE removing the
 source. The order:
 
   1. Hash the source bytes (use cached ``FileEntity.xxhash3_128`` if
      present and the file's mtime/size haven't changed; otherwise
      recompute).
   2. Make destination parent dirs.
-  3. ``shutil.copy2(src, dst)`` (preserves mtime).
-  4. Hash the destination bytes.
-  5. Verify ``hash(src) == hash(dst)``. If mismatch: delete the
-     destination and mark the move FAILED. Source untouched.
+  3. ``shutil.copy2`` to a private file beside the destination
+     (preserves mtime).
+  4. Hash the copy.
+  5. Verify xxhash and SHA-256 against the source. If mismatch: drop the
+     private copy; source untouched. If good: publish it under the
+     destination name, which must still be free. No file is replaced.
   6. Update ``FileEntity.source_path = new_path`` via the file repo.
      Same ``curator_id`` -- lineage edges and bundle memberships persist
      transparently.
-  7. Trash the source (recoverable via OS Recycle Bin / Trash). If trash
-     fails, audit it but do NOT roll back the index update -- the dst
-     copy is verified and the index is correct; manual cleanup of src
-     is now the user's prerogative.
+  7. Hand the source to :mod:`curator.services.retire`, which moves it
+     to the holding folder. If that is refused or fails, report it but do
+     NOT roll back the index update -- the dst copy is verified and the
+     index is correct; the source simply stays where it was.
 
 The Phase 1 service is intentionally narrow:
 
@@ -64,6 +66,7 @@ What's preserved automatically:
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -83,12 +86,20 @@ from loguru import logger
 from curator.models.audit import AuditEntry
 from curator.models.file import FileEntity
 from curator.models.migration import MigrationJob, MigrationProgress
+from curator import build_policy
+from curator.services import guard, problems
 from curator.services.migration_retry import retry_transient_errors
+from curator.services.retire import RetireError, RetireService, sha256_of
 from curator.services.safety import SafetyLevel, SafetyService
+from curator.services.scratch import NewFile
 from curator.storage.queries import FileQuery
 from curator.storage.repositories.audit_repo import AuditRepository
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.migration_job_repo import MigrationJobRepository
+
+OVERWRITE_OFF = (
+    "overwrite-with-backup is not available; the existing file was left alone"
+)
 
 
 # ---------------------------------------------------------------------------
@@ -107,9 +118,9 @@ class MigrationOutcome(str, Enum):
     HASH_MISMATCH = "hash_mismatch"  # verify failed; src untouched, dst removed
     FAILED = "failed"  # generic IO / OS exception during copy
     # Phase 3 P2: --on-conflict resolution outcomes per design v0.2 §4.6
-    MOVED_OVERWROTE_WITH_BACKUP = "moved_overwrote_with_backup"  # dst renamed to <name>.curator-backup-<ts><ext>, then move proceeded
+    MOVED_OVERWROTE_WITH_BACKUP = "moved_overwrote_with_backup"  # only in records from older versions
     MOVED_RENAMED_WITH_SUFFIX = "moved_renamed_with_suffix"  # move went to <name>.curator-<n><ext> instead
-    FAILED_DUE_TO_CONFLICT = "failed_due_to_conflict"  # --on-conflict=fail or backup/rename setup raised
+    FAILED_DUE_TO_CONFLICT = "failed_due_to_conflict"  # --on-conflict=fail or rename setup raised
 
 
 class MigrationConflictError(RuntimeError):
@@ -336,9 +347,11 @@ class MigrationService:
         pm: "pluggy.PluginManager | None" = None,
         source_repo: "SourceRepository | None" = None,
         metadata_stripper: "MetadataStripper | None" = None,
+        retire: RetireService | None = None,
     ) -> None:
         self.files = file_repo
         self.safety = safety
+        self.retire = retire or RetireService()
         self.audit = audit
         self.migration_jobs = migration_jobs
         self.pm = pm
@@ -414,14 +427,9 @@ class MigrationService:
           collision; per-file outcome is
           :attr:`MigrationOutcome.FAILED_DUE_TO_CONFLICT`. The CLI
           surfaces this as exit code 1.
-        * ``'overwrite-with-backup'`` -- rename existing dst to
-          ``<name>.curator-backup-<UTC-iso8601><ext>`` (atomic on the
-          same filesystem), then proceed with the move. Per-file outcome
-          is :attr:`MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP`.
-          v1.4.0+: cross-source paths use the new
-          :func:`curator_source_rename` hook instead of the v1.3.0
-          degrade-to-skip; plugins that don't implement the hook
-          retain the v1.3.0 behavior.
+        * ``'overwrite-with-backup'`` -- no longer available. Accepted so
+          saved jobs still load, but it skips the file like ``'skip'``
+          and records why.
         * ``'rename-with-suffix'`` -- migrate to ``<name>.curator-<n><ext>``
           where ``n`` is the lowest available integer in [1, 9999]. Per-
           file outcome is :attr:`MigrationOutcome.MOVED_RENAMED_WITH_SUFFIX`.
@@ -545,13 +553,7 @@ class MigrationService:
                 )
             )
         except Exception as e:
-            logger.error("MigrationService.plan: file query failed: {e}", e=e)
-            return MigrationPlan(
-                src_source_id=src_source_id,
-                src_root=src_root,
-                dst_source_id=dst_source_id,
-                dst_root=dst_root,
-            )
+            raise problems.StepFailed(f"the index could not be read: {e}") from e
 
         moves: list[MigrationMove] = []
         for f in candidates:
@@ -692,6 +694,7 @@ class MigrationService:
         if on_conflict is not _UNCHANGED:
             self.set_on_conflict_mode(on_conflict)
 
+        self._refuse_shared(plan.dst_source_id)
         report = MigrationReport(plan=plan)
 
         # v1.7.29: T-B07 v1.8 completion. Resolve destination source's
@@ -772,10 +775,9 @@ class MigrationService:
                 continue
 
             # Gate 3: collision check + Phase 3 P2 conflict resolution.
-            # On skip/fail (or backup/rename setup failure): the helper
+            # On skip/fail (or no free suffix): the helper
             # sets move.outcome and returns short_circuit=True; we append
-            # and continue. On overwrite-with-backup or rename-with-
-            # suffix success: dst was prepared and we proceed with the
+            # and continue. On rename-with-suffix success: dst was prepared and we proceed with the
             # move; the outcome override is applied AFTER _execute_one
             # sets MOVED.
             dst_p = Path(move.dst_path)
@@ -805,8 +807,7 @@ class MigrationService:
                 dst_source_id=plan.dst_source_id,
             )
 
-            # If conflict resolution prepared dst (overwrite-with-backup
-            # or rename-with-suffix) and the move succeeded, replace the
+            # If conflict resolution prepared dst (rename-with-suffix) and the move succeeded, replace the
             # plain MOVED with the variant outcome so MigrationReport's
             # tallies (moved_count, bytes_moved) and downstream JSON
             # consumers can distinguish them.
@@ -844,6 +845,22 @@ class MigrationService:
         report.completed_at = utcnow_naive()
         return report
 
+    def _refuse_shared(self, source_id: str) -> None:
+        """Stop before anything is copied where other people can see it."""
+        if build_policy.SHARED_DESTINATIONS or self.source_repo is None:
+            return
+        source = self.source_repo.get(source_id)
+        if source is None:
+            raise problems.StepFailed(
+                f"{source_id} is not a known source, so nothing was moved. "
+                "Nobody can say whether it is shared."
+            )
+        if source.share_visibility != "private":
+            raise problems.StepFailed(
+                f"{source_id} is shared ({source.share_visibility}), so nothing was moved. "
+                "Use `curator export-clean` to make cleaned copies there."
+            )
+
     def _auto_strip_metadata(self, move: MigrationMove) -> None:
         """v1.7.29: T-B07 v1.8 completion.
 
@@ -851,8 +868,10 @@ class MigrationService:
         depending on file type) from a successfully migrated file when
         the destination source has ``share_visibility='public'``.
 
-        Modifies the destination file in-place via a temp file +
-        atomic rename. Failures are logged to the audit trail but do
+        Writes ``<name>.stripped<ext>`` beside the destination and leaves
+        the destination itself unchanged: Curator never replaces a file.
+        The original, metadata included, is therefore still at the public
+        destination. Failures are logged to the audit trail but do
         NOT fail the migration: the file is already at its destination
         with verified hash; only the metadata-cleanliness goal is
         missed, and the analyst can re-run :command:`curator export-clean`
@@ -880,19 +899,10 @@ class MigrationService:
         if not dst_path.exists():
             return  # Defensive: destination already vanished
 
-        # Strip to a temp file alongside the destination, then atomic
-        # rename. Using the same parent dir means the rename is atomic
-        # within the destination's filesystem.
-        tmp_path = dst_path.with_suffix(
-            dst_path.suffix + ".curator_autostrip"
-        )
+        clean_path = dst_path.with_name(f"{dst_path.stem}.stripped{dst_path.suffix}")
         try:
-            result = self.metadata_stripper.strip_file(dst_path, tmp_path)
+            result = self.metadata_stripper.strip_file(dst_path, clean_path)
             if result.outcome in (StripOutcome.STRIPPED, StripOutcome.PASSTHROUGH):
-                if tmp_path.exists():
-                    # Atomic replace -- on Windows, replace() is atomic
-                    # within the same volume.
-                    tmp_path.replace(dst_path)
                 if self.audit is not None:
                     self.audit.log(
                         actor="curator.migration",
@@ -901,6 +911,7 @@ class MigrationService:
                         entity_id=str(move.curator_id),
                         details={
                             "dst_path": move.dst_path,
+                            "stripped_path": str(clean_path),
                             "outcome": result.outcome.value,
                             "bytes_in": result.bytes_in,
                             "bytes_out": result.bytes_out,
@@ -908,12 +919,8 @@ class MigrationService:
                         },
                     )
             else:
-                # SKIPPED or FAILED -- clean up the temp file
-                if tmp_path.exists():
-                    try:
-                        tmp_path.unlink()
-                    except OSError:
-                        pass
+                # SKIPPED or FAILED -- the stripper left nothing behind
+                problems.note("metadata was not removed from a shared copy", where=move.dst_path, error=result.error)
                 if self.audit is not None and result.outcome == StripOutcome.FAILED:
                     self.audit.log(
                         actor="curator.migration",
@@ -927,13 +934,9 @@ class MigrationService:
                         },
                     )
         except Exception as e:  # noqa: BLE001 - defensive boundary
-            # Strip failed catastrophically; cleanup + audit but don't
-            # propagate. The migration itself succeeded.
-            try:
-                if tmp_path.exists():
-                    tmp_path.unlink()
-            except OSError:
-                pass
+            # Strip failed catastrophically; audit but don't propagate.
+            # The migration itself succeeded.
+            problems.note("metadata was not removed from a shared copy", where=move.dst_path, error=e)
             if self.audit is not None:
                 self.audit.log(
                     actor="curator.migration",
@@ -1015,32 +1018,17 @@ class MigrationService:
         dst_p = Path(move.dst_path)
 
         try:
-            # Step 1: src hash -- prefer cached, else compute
-            if verify_hash and not move.src_xxhash:
-                move.src_xxhash = _xxhash3_128_of_file(src_p)
-
-            # Step 2: ensure parent
-            dst_p.parent.mkdir(parents=True, exist_ok=True)
-
-            # Step 3: copy preserving metadata
-            shutil.copy2(src_p, dst_p)
-
-            # Step 4-5: verify dst hash matches src hash
-            if verify_hash:
-                dst_hash = _xxhash3_128_of_file(dst_p)
-                move.verified_xxhash = dst_hash
-                if move.src_xxhash and dst_hash != move.src_xxhash:
-                    # Mismatch: clean up dst, mark FAILED, leave src
-                    try:
-                        dst_p.unlink()
-                    except OSError:
-                        pass
-                    move.outcome = MigrationOutcome.HASH_MISMATCH
-                    move.error = (
-                        f"hash mismatch: src={move.src_xxhash} "
-                        f"dst={dst_hash}"
-                    )
-                    return
+            # Steps 1-5: copy to a private file, check it, then publish it
+            # under a name that must still be free.
+            outcome, move.src_xxhash, move.verified_xxhash, move.error = (
+                self._copy_verified(
+                    src_p, dst_p, src_xxhash=move.src_xxhash,
+                    verify_hash=verify_hash,
+                )
+            )
+            if outcome is not MigrationOutcome.COPIED:
+                move.outcome = outcome
+                return
 
             if keep_source:
                 # keep-source: dst created+verified, src untouched, index NOT updated
@@ -1055,7 +1043,7 @@ class MigrationService:
             # Step 6: update index (curator_id stays, source_path changes)
             self._update_index(move)
 
-            # Step 7: trash source (best-effort; index already correct)
+            # Step 7: hold the source (index already correct)
             self._trash_source(src_p, move)
 
             move.outcome = MigrationOutcome.MOVED
@@ -1068,17 +1056,55 @@ class MigrationService:
             )
 
         except (OSError, shutil.Error) as e:
-            # Copy failed BEFORE index update -- src is intact, dst may be partial
-            if dst_p.exists():
-                try:
-                    dst_p.unlink()
-                except OSError:
-                    pass
+            # src is intact; the private copy is already gone, and anything
+            # else at dst belongs to someone else.
             move.outcome = MigrationOutcome.FAILED
             move.error = f"{type(e).__name__}: {e}"
         except Exception as e:  # noqa: BLE001 -- defensive boundary
             move.outcome = MigrationOutcome.FAILED
             move.error = f"{type(e).__name__}: {e}"
+
+    @staticmethod
+    def _copy_verified(
+        src_p: Path, dst_p: Path, *, src_xxhash: str | None, verify_hash: bool,
+    ) -> tuple[MigrationOutcome, str | None, str | None, str | None]:
+        """Copy ``src_p`` to the free name ``dst_p``.
+
+        SHA-256 of both files is compared every time, because the source is
+        taken away afterwards. ``verify_hash`` adds the index's xxhash check.
+
+        Returns ``(outcome, src_xxhash, dst_xxhash, error)``. The outcome is
+        COPIED, HASH_MISMATCH (nothing left at ``dst_p``) or SKIPPED_COLLISION
+        (a file appeared at ``dst_p``; it was not touched).
+        """
+        guard.current().require(src_p)
+        guard.current().refuse(dst_p, is_dir=False)
+        if verify_hash and not src_xxhash:
+            src_xxhash = _xxhash3_128_of_file(src_p)
+        dst_xxhash: str | None = None
+        with NewFile(dst_p) as new:
+            shutil.copy2(src_p, new.path)
+            if verify_hash:
+                dst_xxhash = _xxhash3_128_of_file(new.path)
+                if dst_xxhash != src_xxhash:
+                    return (
+                        MigrationOutcome.HASH_MISMATCH, src_xxhash, dst_xxhash,
+                        f"hash mismatch: src={src_xxhash} dst={dst_xxhash}",
+                    )
+            src_sha, dst_sha = sha256_of(src_p), sha256_of(new.path)
+            if src_sha != dst_sha:
+                return (
+                    MigrationOutcome.HASH_MISMATCH, src_xxhash, dst_xxhash,
+                    f"hash mismatch (SHA-256): src={src_sha} dst={dst_sha}",
+                )
+            try:
+                new.publish()
+            except FileExistsError:
+                return (
+                    MigrationOutcome.SKIPPED_COLLISION, src_xxhash, None,
+                    f"a file appeared at {dst_p} during the copy; it was left alone",
+                )
+        return (MigrationOutcome.COPIED, src_xxhash, dst_xxhash, None)
 
     def _execute_one_cross_source(
         self, move: MigrationMove, *, verify_hash: bool,
@@ -1125,12 +1151,7 @@ class MigrationService:
         # On SKIPPED_COLLISION, dispatch on self._on_conflict_mode:
         #   skip (default)        -> keep SKIPPED_COLLISION outcome (v1.2.0 behavior)
         #   fail                  -> mark FAILED_DUE_TO_CONFLICT (apply() raises)
-        #   overwrite-with-backup -> resolve existing dst file_id, rename it,
-        #                            re-attempt transfer, finalize as
-        #                            MOVED_OVERWROTE_WITH_BACKUP. Plugin-fallback:
-        #                            degrade to v1.3.0 skip-with-warning if the
-        #                            plugin doesn't implement curator_source_rename
-        #                            or rename can't find/rename the existing file.
+        #   overwrite-with-backup -> refused: nothing touches the existing file
         #   rename-with-suffix    -> retry-write loop with .curator-N suffix names
         #                            until success or n=9999 cap. Finalize as
         #                            MOVED_RENAMED_WITH_SUFFIX. 9999 exhaustion
@@ -1151,17 +1172,14 @@ class MigrationService:
                                      details_extra={"cross_source": True})
                 return
             if mode == "overwrite-with-backup":
-                retry_result = self._cross_source_overwrite_with_backup(
-                    move, verify_hash=verify_hash,
-                    src_source_id=src_source_id,
-                    dst_source_id=dst_source_id,
+                move.outcome = outcome
+                move.error = OVERWRITE_OFF
+                self._audit_conflict(
+                    move, mode="overwrite-with-backup-refused",
+                    details_extra={"cross_source": True},
                 )
-                if retry_result is None:
-                    return  # degraded; move.outcome already set
-                outcome, actual_dst_file_id, verified_hash = retry_result
-                move.verified_xxhash = verified_hash
-                final_outcome = MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP
-            elif mode == "rename-with-suffix":
+                return
+            if mode == "rename-with-suffix":
                 retry_result = self._cross_source_rename_with_suffix(
                     move, verify_hash=verify_hash,
                     src_source_id=src_source_id,
@@ -1215,15 +1233,13 @@ class MigrationService:
                 to_trash=True,
             )
             if not deleted:
+                problems.note(problems.NOT_HELD, where=move.src_path, error="the source refused")
                 move.error = (
                     (move.error or "") +
                     f" [trash failed: src plugin returned {deleted!r}]"
                 ).strip()
         except Exception as e:  # noqa: BLE001 -- trash failure is non-fatal
-            logger.warning(
-                "MigrationService: cross-source trash failed for {p}: {e}",
-                p=move.src_path, e=e,
-            )
+            problems.note(problems.NOT_HELD, where=move.src_path, error=e)
             move.error = (
                 (move.error or "") +
                 f" [trash failed: {type(e).__name__}: {e}]"
@@ -1235,134 +1251,6 @@ class MigrationService:
             src_source_id=src_source_id,
             dst_source_id=dst_source_id,
         )
-
-    def _cross_source_overwrite_with_backup(
-        self,
-        move: MigrationMove,
-        *,
-        verify_hash: bool,
-        src_source_id: str,
-        dst_source_id: str,
-    ) -> tuple[MigrationOutcome, str, str | None] | None:
-        """Cross-source ``overwrite-with-backup`` retry flow (Phase 4 P2).
-
-        Steps:
-          1. Resolve existing dst's file_id via
-             :meth:`_find_existing_dst_file_id_for_overwrite`. None means
-             we can't proceed (no stat or enumerate match).
-          2. Compute backup_name from :meth:`_compute_backup_path`.
-          3. Call ``curator_source_rename(dst_source_id, file_id, backup_name)``
-             via :meth:`_attempt_cross_source_backup_rename`. Failure
-             means plugin doesn't implement OR rename failed.
-          4. Re-attempt :meth:`_cross_source_transfer`. Failure leaves
-             the renamed backup in place per design DM-5 (best-effort
-             rollback would double the failure paths and may itself fail
-             racy).
-
-        On any failure, mutates ``move`` to the v1.3.0 degrade-to-skip
-        shape (outcome=SKIPPED_COLLISION, audit captures the reason)
-        and returns ``None`` to signal the caller. On success, returns
-        ``(MigrationOutcome.MOVED, actual_dst_file_id, verified_hash)``.
-        """
-        # Step 1: resolve existing dst's file_id
-        existing_file_id = self._find_existing_dst_file_id_for_overwrite(
-            dst_source_id, move.dst_path,
-        )
-        if existing_file_id is None:
-            logger.warning(
-                "MigrationService: cross-source overwrite-with-backup "
-                "degraded to skip for {p} (could not resolve existing dst file_id)",
-                p=move.src_path,
-            )
-            self._audit_conflict(
-                move,
-                mode="overwrite-with-backup-degraded-cross-source",
-                details_extra={
-                    "cross_source": True,
-                    "reason": "could not resolve existing dst file_id",
-                    "fallback": "skipped",
-                },
-            )
-            move.outcome = MigrationOutcome.SKIPPED_COLLISION
-            return None
-
-        # Step 2: compute backup_name
-        backup_name = self._compute_backup_path(Path(move.dst_path)).name
-
-        # Step 3: call rename hook
-        success, error = self._attempt_cross_source_backup_rename(
-            dst_source_id, existing_file_id, backup_name,
-        )
-        if not success:
-            logger.warning(
-                "MigrationService: cross-source overwrite-with-backup "
-                "degraded to skip for {p} ({err})",
-                p=move.src_path, err=error or "rename hook unavailable",
-            )
-            self._audit_conflict(
-                move,
-                mode="overwrite-with-backup-degraded-cross-source",
-                details_extra={
-                    "cross_source": True,
-                    "reason": error or "rename hook unavailable",
-                    "fallback": "skipped",
-                },
-            )
-            move.outcome = MigrationOutcome.SKIPPED_COLLISION
-            return None
-
-        # Audit the successful rename BEFORE the retry so audit reflects
-        # exactly what happened even if the retry fails (DM-5).
-        self._audit_conflict(
-            move,
-            mode="overwrite-with-backup",
-            details_extra={
-                "cross_source": True,
-                "backup_name": backup_name,
-                "existing_file_id": existing_file_id,
-            },
-        )
-
-        # Step 4: re-attempt cross-source transfer
-        try:
-            retry_outcome, retry_dst_file_id, retry_verified_hash = (
-                self._cross_source_transfer(
-                    src_source_id=src_source_id,
-                    src_file_id=move.src_path,
-                    src_xxhash=move.src_xxhash,
-                    dst_source_id=dst_source_id,
-                    dst_path=move.dst_path,
-                    verify_hash=verify_hash,
-                )
-            )
-        except Exception as e:  # noqa: BLE001
-            move.outcome = MigrationOutcome.FAILED
-            move.error = (
-                f"{type(e).__name__}: {e} "
-                f"[backup at {backup_name} preserved per DM-5]"
-            )
-            return None
-
-        if retry_outcome == MigrationOutcome.HASH_MISMATCH:
-            move.outcome = retry_outcome
-            move.error = (
-                f"hash mismatch: src={move.src_xxhash} dst={retry_verified_hash} "
-                f"[backup at {backup_name} preserved per DM-5]"
-            )
-            move.verified_xxhash = retry_verified_hash
-            return None
-
-        if retry_outcome == MigrationOutcome.SKIPPED_COLLISION:
-            # Extremely rare: dst slot still busy after backup rename
-            # (concurrent write race). Backup is preserved per DM-5.
-            move.outcome = MigrationOutcome.SKIPPED_COLLISION
-            move.error = (
-                f"cross-source overwrite-with-backup retry collision "
-                f"[backup at {backup_name} preserved per DM-5]"
-            )
-            return None
-
-        return (retry_outcome, retry_dst_file_id, retry_verified_hash)
 
     def _cross_source_rename_with_suffix(
         self,
@@ -1473,44 +1361,32 @@ class MigrationService:
         entity.source_path = move.dst_path
         self.files.update(entity)
 
-    def _trash_source(self, src_p: Path, move: MigrationMove) -> None:
-        """Send the source to OS trash via vendored send2trash.
+    def _hold_source(self, src_p: Path, dst_path: str) -> str | None:
+        """Hand a moved file's source to the removal door.
 
-        Best-effort: if trash fails, log it and continue. The dst is
-        already verified and the index is updated; the user can clean
-        up manually.
+        Returns why that is not confirmed, or None when it was held. The copy
+        is already checked and the index updated, so a refusal here is not a
+        failed move, but the caller must report it.
         """
         try:
-            from curator._vendored.send2trash import send2trash
-            send2trash(str(src_p))
-        except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: trash failed for {p}: {e}",
-                p=str(src_p), e=e,
+            self.retire.retire(
+                src_p, why=f"moved to {dst_path}",
+                cost="identical copy at the new place, SHA-256 checked",
             )
-            move.error = (
-                (move.error or "") +
-                f" [trash failed: {type(e).__name__}: {e}]"
-            ).strip()
+        except (RetireError, OSError) as e:
+            problems.note(problems.NOT_HELD, where=src_p, error=e)
+            return f"[source not confirmed held: {e}]"
+        return None
+
+    def _trash_source(self, src_p: Path, move: MigrationMove) -> None:
+        """Hold the source; say so in ``move.error`` if not confirmed."""
+        left = self._hold_source(src_p, move.dst_path)
+        if left:
+            move.error = f"{move.error or ''} {left}".strip()
 
     # ==================================================================
     # Phase 3 P2: collision-resolution helpers (DM-4)
     # ==================================================================
-
-    @staticmethod
-    def _compute_backup_path(dst_p: Path) -> Path:
-        """Generate ``<name>.curator-backup-<UTC-iso8601><ext>`` next to dst.
-
-        Example: ``C:/music/foo.mp3`` -> ``C:/music/foo.curator-backup-2026-05-08T17-30-00Z.mp3``.
-        Compact ISO 8601 (colons replaced with hyphens) so the filename is
-        legal on Windows. UTC-fixed because servers + dev machines may sit
-        in different timezones.
-        """
-        timestamp = utcnow_naive().strftime("%Y-%m-%dT%H-%M-%SZ")
-        stem = dst_p.stem
-        ext = dst_p.suffix
-        new_name = f"{stem}.curator-backup-{timestamp}{ext}"
-        return dst_p.with_name(new_name)
 
     @staticmethod
     def _find_available_suffix(dst_p: Path) -> tuple[Path, int]:
@@ -1548,112 +1424,6 @@ class MigrationService:
         ext = dst_p.suffix
         return dst_p.with_name(f"{stem}.curator-{n}{ext}")
 
-    def _find_existing_dst_file_id_for_overwrite(
-        self, dst_source_id: str, dst_path: str,
-    ) -> str | None:
-        """Resolve dst_path to an existing file's file_id (Phase 4 P2 helper).
-
-        Used by cross-source ``overwrite-with-backup`` to find the file
-        that's blocking the write so we can call
-        ``curator_source_rename(dst_source_id, file_id, backup_name)``
-        on it.
-
-        Two-strategy resolution:
-
-        1. **Stat-as-file_id** (works for local-style sources where
-           ``file_id == path``): try
-           ``curator_source_stat(dst_source_id, dst_path)``. A non-None
-           FileStat means dst_path IS a valid file_id.
-        2. **Enumerate-and-match** (works for cloud sources where
-           ``file_id`` is distinct from the display path): call
-           ``curator_source_enumerate(dst_source_id, parent_id, {})``
-           and find the FileInfo whose display name matches the target.
-
-        Returns the resolved file_id, or ``None`` if neither strategy
-        finds a match (caller degrades to v1.3.0 skip-with-warning).
-        """
-        # Strategy 1: stat with dst_path as file_id (local-style).
-        try:
-            stat_result = self._hook_first_result(
-                "curator_source_stat",
-                source_id=dst_source_id, file_id=dst_path,
-            )
-        except Exception:  # noqa: BLE001 -- defensive
-            stat_result = None
-        if stat_result is not None:
-            return dst_path
-
-        # Strategy 2: enumerate parent and match by display name.
-        dst_p = Path(dst_path)
-        parent_id = str(dst_p.parent)
-        target_name = dst_p.name
-        try:
-            iter_or_none = self._hook_first_result(
-                "curator_source_enumerate",
-                source_id=dst_source_id, root=parent_id, options={},
-            )
-        except Exception:  # noqa: BLE001 -- defensive
-            return None
-        if iter_or_none is None:
-            return None
-        try:
-            for info in iter_or_none:
-                # FileInfo.path is display name for cloud, full path for
-                # local. Match either equality OR basename equality so
-                # both shapes work without hardcoding source-type.
-                info_basename = Path(info.path).name
-                if info.path == target_name or info_basename == target_name:
-                    return info.file_id
-        except Exception as e:  # noqa: BLE001 -- defensive on iterator
-            logger.warning(
-                "MigrationService: enumerate iteration failed for {sid}/{p}: {e}",
-                sid=dst_source_id, p=parent_id, e=e,
-            )
-            return None
-        return None
-
-    def _attempt_cross_source_backup_rename(
-        self,
-        dst_source_id: str,
-        existing_file_id: str,
-        backup_name: str,
-    ) -> tuple[bool, str | None]:
-        """Call ``curator_source_rename`` to move existing dst out of the way (Phase 4 P2).
-
-        Returns ``(success, error_message_or_None)``. ``success=False``
-        means the rename hook either returned None (plugin doesn't
-        implement) or raised; caller degrades to v1.3.0 skip-with-
-        warning. ``success=True`` means the existing dst is renamed
-        and the caller can re-attempt the cross-source transfer with
-        the original dst_path.
-        """
-        if self.pm is None:
-            return (False, "no plugin manager available")
-        try:
-            hook = getattr(self.pm.hook, "curator_source_rename")
-        except AttributeError:
-            return (False, "curator_source_rename hookspec not registered")
-        try:
-            results = hook(
-                source_id=dst_source_id,
-                file_id=existing_file_id,
-                new_name=backup_name,
-                overwrite=False,
-            )
-        except FileExistsError as e:
-            # Concurrent backup at the same name (extremely rare). Audit
-            # + degrade per design DM-3 / DM-4.
-            return (False, f"backup name collision: {e}")
-        except Exception as e:  # noqa: BLE001
-            return (False, f"{type(e).__name__}: {e}")
-        # Pluggy returns a list; first non-None is the owning plugin's result.
-        if not isinstance(results, list):
-            results = [results]
-        renamed = next((r for r in results if r is not None), None)
-        if renamed is None:
-            return (False, "plugin does not implement curator_source_rename")
-        return (True, None)
-
     def _emit_progress_audit_conflict(
         self,
         progress: "MigrationProgress",
@@ -1666,7 +1436,6 @@ class MigrationService:
         Emits ``migration.conflict_resolved`` with ``job_id`` in the
         details dict for cross-reference with the migration_jobs row.
         Best-effort; emission failures never propagate. Used by
-        :meth:`_cross_source_overwrite_with_backup_for_progress` and
         :meth:`_cross_source_rename_with_suffix_for_progress`.
         """
         if self.audit is None:
@@ -1689,101 +1458,7 @@ class MigrationService:
                 details=details,
             )
         except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: conflict audit failed for {cid}: {e}",
-                cid=progress.curator_id, e=e,
-            )
-
-    def _cross_source_overwrite_with_backup_for_progress(
-        self,
-        progress: "MigrationProgress",
-        *,
-        verify_hash: bool,
-        src_source_id: str,
-        dst_source_id: str,
-    ) -> tuple[MigrationOutcome, str, str | None] | None:
-        """Persistent-path sister of :meth:`_cross_source_overwrite_with_backup`.
-
-        Same algorithm; emits audit with ``job_id`` via
-        :meth:`_emit_progress_audit_conflict`. Returns
-        ``(MigrationOutcome.MOVED, actual_dst_file_id, verified_hash)``
-        on success; returns ``None`` on degrade-to-skip (caller returns
-        ``(SKIPPED_COLLISION, None)``).
-        """
-        existing_file_id = self._find_existing_dst_file_id_for_overwrite(
-            dst_source_id, progress.dst_path,
-        )
-        if existing_file_id is None:
-            logger.warning(
-                "MigrationService: cross-source overwrite-with-backup "
-                "degraded to skip for {p} (could not resolve existing dst file_id)",
-                p=progress.src_path,
-            )
-            self._emit_progress_audit_conflict(
-                progress,
-                mode="overwrite-with-backup-degraded-cross-source",
-                details_extra={
-                    "cross_source": True,
-                    "reason": "could not resolve existing dst file_id",
-                    "fallback": "skipped",
-                },
-            )
-            return None
-
-        backup_name = self._compute_backup_path(Path(progress.dst_path)).name
-        success, error = self._attempt_cross_source_backup_rename(
-            dst_source_id, existing_file_id, backup_name,
-        )
-        if not success:
-            logger.warning(
-                "MigrationService: cross-source overwrite-with-backup "
-                "degraded to skip for {p} ({err})",
-                p=progress.src_path, err=error or "rename hook unavailable",
-            )
-            self._emit_progress_audit_conflict(
-                progress,
-                mode="overwrite-with-backup-degraded-cross-source",
-                details_extra={
-                    "cross_source": True,
-                    "reason": error or "rename hook unavailable",
-                    "fallback": "skipped",
-                },
-            )
-            return None
-
-        # Audit the rename BEFORE the retry so audit reflects exactly
-        # what happened even if the retry fails (DM-5).
-        self._emit_progress_audit_conflict(
-            progress,
-            mode="overwrite-with-backup",
-            details_extra={
-                "cross_source": True,
-                "backup_name": backup_name,
-                "existing_file_id": existing_file_id,
-            },
-        )
-
-        # Re-attempt the cross-source transfer.
-        # On retry exception OR retry-time HASH_MISMATCH OR retry-time
-        # SKIPPED_COLLISION (extremely rare race), we let the caller
-        # surface FAILED / HASH_MISMATCH / SKIPPED_COLLISION and the
-        # backup is preserved per DM-5. We re-raise so the worker loop's
-        # exception boundary records the right outcome.
-        retry_outcome, retry_dst_file_id, retry_verified_hash = (
-            self._cross_source_transfer(
-                src_source_id=src_source_id,
-                src_file_id=progress.src_path,
-                src_xxhash=progress.src_xxhash,
-                dst_source_id=dst_source_id,
-                dst_path=progress.dst_path,
-                verify_hash=verify_hash,
-            )
-        )
-        if retry_outcome != MigrationOutcome.MOVED:
-            # HASH_MISMATCH or unexpected SKIPPED_COLLISION on retry
-            # surfaces back to the caller; the worker maps it appropriately.
-            return (retry_outcome, retry_dst_file_id, retry_verified_hash)
-        return (MigrationOutcome.MOVED, retry_dst_file_id, retry_verified_hash)
+            problems.note(problems.NOT_LOGGED, error=e)
 
     def _cross_source_rename_with_suffix_for_progress(
         self,
@@ -1890,10 +1565,7 @@ class MigrationService:
                 details=details,
             )
         except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: conflict audit failed for {cid}: {e}",
-                cid=move.curator_id, e=e,
-            )
+            problems.note(problems.NOT_LOGGED, error=e)
 
     def _resolve_collision(
         self, move: MigrationMove, dst_p: Path,
@@ -1908,18 +1580,11 @@ class MigrationService:
         * ``fail``: sets ``move.outcome = FAILED_DUE_TO_CONFLICT`` +
           ``move.error``; emits ``migration.conflict_resolved``; returns
           ``(short_circuit=True, override=None)``.
-        * ``overwrite-with-backup``: renames ``dst_p`` to backup path
-          (atomic on same FS); emits audit; returns
-          ``(short_circuit=False, override=MOVED_OVERWROTE_WITH_BACKUP)``.
-          Caller proceeds with the move; on success replaces ``MOVED``
-          with the override.
+        * ``overwrite-with-backup``: not available. Skips like ``skip``,
+          with the reason in ``move.error``; emits audit.
         * ``rename-with-suffix``: mutates ``move.dst_path`` to a free
           ``.curator-<n><ext>`` path; emits audit; returns
           ``(short_circuit=False, override=MOVED_RENAMED_WITH_SUFFIX)``.
-
-        OS errors during the rename (e.g. cross-volume rename, missing
-        parent dir, permission denied) are caught and turn the outcome
-        into ``FAILED_DUE_TO_CONFLICT`` with the error message attached.
 
         See ``docs/TRACER_PHASE_3_DESIGN.md`` v0.2 §4.6 (DM-4).
         """
@@ -1939,26 +1604,10 @@ class MigrationService:
             return (True, None)
 
         if mode == "overwrite-with-backup":
-            backup_path = self._compute_backup_path(dst_p)
-            try:
-                dst_p.rename(backup_path)
-            except OSError as e:
-                move.outcome = MigrationOutcome.FAILED_DUE_TO_CONFLICT
-                move.error = (
-                    f"backup rename failed for {dst_p} -> {backup_path}: "
-                    f"{type(e).__name__}: {e}"
-                )
-                self._audit_conflict(
-                    move, mode="overwrite-with-backup-failed",
-                    details_extra={"backup_path": str(backup_path),
-                                   "error": move.error},
-                )
-                return (True, None)
-            self._audit_conflict(
-                move, mode="overwrite-with-backup",
-                details_extra={"backup_path": str(backup_path)},
-            )
-            return (False, MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP)
+            move.outcome = MigrationOutcome.SKIPPED_COLLISION
+            move.error = OVERWRITE_OFF
+            self._audit_conflict(move, mode="overwrite-with-backup-refused")
+            return (True, None)
 
         if mode == "rename-with-suffix":
             try:
@@ -2010,11 +1659,10 @@ class MigrationService:
         * ``fail``: ``(True, None, None, error_msg)`` -- caller raises
           :class:`MigrationConflictError`; the worker turns that into
           status='failed', outcome=FAILED_DUE_TO_CONFLICT.
-        * ``overwrite-with-backup`` success: ``(False, MOVED_OVERWROTE_WITH_BACKUP, None, None)``.
-          dst was renamed to backup; caller proceeds with progress.dst_path unchanged.
+        * ``overwrite-with-backup``: not available; same as ``skip``, plus audit.
         * ``rename-with-suffix`` success: ``(False, MOVED_RENAMED_WITH_SUFFIX, new_path, None)``.
           caller MUST update progress.dst_path = str(new_path).
-        * Setup error (overwrite/rename can't proceed): ``(True, None, None, error_msg)``.
+        * Setup error (no free suffix): ``(True, None, None, error_msg)``.
 
         Emits ``migration.conflict_resolved`` audit events with the
         ``job_id`` field for cross-reference.
@@ -2042,10 +1690,7 @@ class MigrationService:
                     details=details,
                 )
             except Exception as e:  # noqa: BLE001
-                logger.warning(
-                    "MigrationService: conflict audit failed for {cid}: {e}",
-                    cid=progress.curator_id, e=e,
-                )
+                problems.note(problems.NOT_LOGGED, error=e)
 
         if mode == "skip":
             return (True, None, None, None)
@@ -2059,24 +1704,8 @@ class MigrationService:
             return (True, None, None, err)
 
         if mode == "overwrite-with-backup":
-            backup_path = self._compute_backup_path(dst_p)
-            try:
-                dst_p.rename(backup_path)
-            except OSError as e:
-                err = (
-                    f"backup rename failed for {dst_p} -> {backup_path}: "
-                    f"{type(e).__name__}: {e}"
-                )
-                _emit_audit(
-                    "overwrite-with-backup-failed",
-                    extra={"backup_path": str(backup_path), "error": err},
-                )
-                return (True, None, None, err)
-            _emit_audit(
-                "overwrite-with-backup",
-                extra={"backup_path": str(backup_path)},
-            )
-            return (False, MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP, None, None)
+            _emit_audit("overwrite-with-backup-refused", extra={"error": OVERWRITE_OFF})
+            return (True, None, None, None)
 
         if mode == "rename-with-suffix":
             try:
@@ -2141,10 +1770,7 @@ class MigrationService:
             )
             self.audit.insert(entry)
         except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: audit append failed for {cid}: {e}",
-                cid=move.curator_id, e=e,
-            )
+            problems.note(problems.NOT_LOGGED, error=e)
 
     def _audit_copy(
         self,
@@ -2185,10 +1811,7 @@ class MigrationService:
             )
             self.audit.insert(entry)
         except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: audit append failed for {cid}: {e}",
-                cid=move.curator_id, e=e,
-            )
+            problems.note(problems.NOT_LOGGED, error=e)
 
     # ==================================================================
     # Cross-source helpers (Session B): hook-mediated bytes transfer
@@ -2247,9 +1870,9 @@ class MigrationService:
             return None
         try:
             results = hook(**kwargs)
-        except FileExistsError:
-            # Caller-significant: cross-source collision (write hook
-            # raised because dst already exists with overwrite=False).
+        except (OSError, guard.GuardError):
+            # The caller must see these: FileExistsError is a collision, any
+            # other says why a read or write failed.
             raise
         except Exception as e:  # noqa: BLE001 -- defensive
             logger.warning(
@@ -2265,29 +1888,52 @@ class MigrationService:
     ) -> bytes | None:
         """Read a complete file's bytes via ``curator_source_read_bytes``.
 
-        Loops in 64KB chunks until the plugin returns ``None`` or empty
-        bytes (EOF). Returns ``None`` if no plugin owns this source_id
-        (i.e. the very first chunk request returned ``None``).
+        Reads until the source hands back nothing, then checks the total
+        against the size the source reports. A short piece is not the end of a
+        file, and a source that stops early must not pass off part of a file
+        as all of it: the original is taken away after a move.
+
+        Returns ``None`` if no plugin owns this source_id (the very first
+        request returned ``None``). Raises :class:`OSError` for anything less
+        than the whole file.
         """
-        chunks: list[bytes] = []
-        offset = 0
+        stat = self._hook_first_result(
+            "curator_source_stat", source_id=source_id, file_id=file_id,
+        )
+        data = bytearray()
         while True:
             chunk = self._hook_first_result(
                 "curator_source_read_bytes",
                 source_id=source_id, file_id=file_id,
-                offset=offset, length=_HASH_CHUNK_SIZE,
+                offset=len(data), length=_HASH_CHUNK_SIZE,
             )
             if chunk is None:
-                if offset == 0:
+                if not data:
                     return None  # no plugin owned this source_id
-                break  # plugin signaled EOF
+                raise OSError(f"reading stopped at byte {len(data)}")
             if not chunk:
-                break  # empty bytes = EOF
-            chunks.append(chunk)
-            if len(chunk) < _HASH_CHUNK_SIZE:
-                break  # short read = last chunk
-            offset += len(chunk)
-        return b"".join(chunks)
+                break
+            data += chunk
+            if stat is None:
+                raise OSError("the size could not be confirmed")
+            if len(data) > stat.size:
+                break  # more than there should be; do not read on for ever
+        if stat is not None and len(data) != stat.size:
+            raise OSError(f"read {len(data)} of {stat.size} bytes")
+        return bytes(data)
+
+    def _hold_unchecked_copy(self, source_id: str, file_id: str) -> None:
+        """Take away a copy this run made but could not vouch for. If it
+        stayed, the next run would take it for a finished one."""
+        left = "an unchecked copy is still at the destination"
+        try:
+            if not self._hook_first_result(
+                "curator_source_delete",
+                source_id=source_id, file_id=file_id, to_trash=True,
+            ):
+                problems.note(left, where=file_id)
+        except Exception as e:  # noqa: BLE001 -- the first error is the one to raise
+            problems.note(left, where=file_id, error=e)
 
     @retry_transient_errors
     def _cross_source_transfer(
@@ -2311,7 +1957,8 @@ class MigrationService:
         implement ``curator_source_read_bytes`` and the destination
         implements ``curator_source_write``.
 
-        On ``HASH_MISMATCH``: dst is deleted (best-effort), src untouched.
+        On ``HASH_MISMATCH``, or if the copy could not be checked: the new copy
+        is held, src untouched. A copy that could not be held is reported.
         On ``SKIPPED_COLLISION``: dst already existed, nothing written.
         Any other unexpected condition raises -- caller turns that into
         ``MigrationOutcome.FAILED`` with an error message.
@@ -2358,52 +2005,40 @@ class MigrationService:
             )
         actual_dst_file_id = write_result.file_id
 
-        # Step 4-5: verify by re-reading the dst back through the hook
+        # Step 4-5: re-read the copy through the hook. SHA-256 is compared every
+        # time, because the source is taken away afterwards; ``verify_hash``
+        # adds the index's xxhash check, as for moves within one source.
         verified_hash: str | None = None
-        if verify_hash:
-            dst_bytes_back = self._read_bytes_via_hook(
-                dst_source_id, actual_dst_file_id,
-            )
-            if dst_bytes_back is None:
-                # Can't verify -- delete dst and propagate as FAILED
-                self._hook_first_result(
-                    "curator_source_delete",
-                    source_id=dst_source_id,
-                    file_id=actual_dst_file_id,
-                    to_trash=False,
-                )
+        try:
+            copy = self._read_bytes_via_hook(dst_source_id, actual_dst_file_id)
+            if copy is None:
                 raise RuntimeError(
                     f"cross-source verify failed: couldn't re-read dst "
                     f"{dst_source_id}/{actual_dst_file_id}"
                 )
-            verified_hash = xxhash.xxh3_128(dst_bytes_back).hexdigest()
-            if computed_src_hash and verified_hash != computed_src_hash:
-                # Mismatch: delete dst (best-effort), return HASH_MISMATCH
-                self._hook_first_result(
-                    "curator_source_delete",
+            same = hashlib.sha256(copy).digest() == hashlib.sha256(src_bytes).digest()
+            if verify_hash or not same:
+                verified_hash = xxhash.xxh3_128(copy).hexdigest()
+            if same and verify_hash:
+                same = verified_hash == computed_src_hash
+            if same:
+                # Step 6: ``curator_source_write_post`` (v1.1.1+) lets plugins
+                # like ``curatorplug-atrium-safety`` check the copy themselves
+                # and refuse it by raising (e.g. ``ComplianceError``).
+                self._invoke_post_write_hook(
                     source_id=dst_source_id,
                     file_id=actual_dst_file_id,
-                    to_trash=False,
+                    src_xxhash=computed_src_hash,
+                    written_bytes_len=len(src_bytes),
                 )
-                return (
-                    MigrationOutcome.HASH_MISMATCH,
-                    actual_dst_file_id, verified_hash,
-                )
-
-        # Step 6: post-write notification (v1.1.1+).
-        # The bytes are written, hash-verified (if requested), and
-        # we're about to return success. Fire ``curator_source_write_post``
-        # so plugins like ``curatorplug-atrium-safety`` can perform an
-        # INDEPENDENT verification by re-reading dst and comparing hashes
-        # themselves. If a safety plugin raises here (e.g.
-        # ``ComplianceError``), the exception propagates and the caller
-        # turns it into ``MigrationOutcome.FAILED``.
-        self._invoke_post_write_hook(
-            source_id=dst_source_id,
-            file_id=actual_dst_file_id,
-            src_xxhash=computed_src_hash,
-            written_bytes_len=len(src_bytes),
-        )
+        except Exception:
+            self._hold_unchecked_copy(dst_source_id, actual_dst_file_id)
+            raise
+        if not same:
+            self._hold_unchecked_copy(dst_source_id, actual_dst_file_id)
+            return (
+                MigrationOutcome.HASH_MISMATCH, actual_dst_file_id, verified_hash,
+            )
 
         return (MigrationOutcome.MOVED, actual_dst_file_id, verified_hash)
 
@@ -2494,6 +2129,7 @@ class MigrationService:
                 ``migration_jobs``.
         """
         self._require_jobs_repo("create_job")
+        self._refuse_shared(plan.dst_source_id)
         opts: dict = {} if options is None else dict(options)
 
         job = MigrationJob(
@@ -2616,6 +2252,7 @@ class MigrationService:
         job = self.migration_jobs.get_job(job_id)
         if job is None:
             raise ValueError(f"MigrationJob {job_id} not found")
+        self._refuse_shared(job.dst_source_id)
 
         # v1.4.1: resolve effective retries via three-tier precedence:
         #   1. Explicit kwarg (``max_retries=N``) -> always wins
@@ -2984,40 +2621,24 @@ class MigrationService:
             )
             if short_circuit:
                 if conflict_error is not None:
-                    # fail mode (or backup/rename setup error) -- worker
+                    # fail mode (or rename setup error) -- worker
                     # records FAILED_DUE_TO_CONFLICT against the progress row.
                     raise MigrationConflictError(
                         progress.dst_path, src_path=progress.src_path,
                     )
                 return (MigrationOutcome.SKIPPED_COLLISION, None)
-            # Backup/rename succeeded -- continue with the prepared dst.
-            if new_dst is not None:
-                progress.dst_path = str(new_dst)
-                dst_p = new_dst
+            # Rename succeeded -- continue with the prepared dst.
+            progress.dst_path = str(new_dst)
+            dst_p = new_dst
 
-        # Step 1: src hash (use cached if available)
-        src_hash = progress.src_xxhash
-        if verify_hash and not src_hash:
-            src_hash = _xxhash3_128_of_file(src_p)
-
-        # Step 2: ensure parent dirs
-        dst_p.parent.mkdir(parents=True, exist_ok=True)
-
-        # Step 3: copy preserving metadata
-        shutil.copy2(src_p, dst_p)
-
-        # Step 4-5: verify dst hash matches src hash
-        verified_hash: str | None = None
-        if verify_hash:
-            verified_hash = _xxhash3_128_of_file(dst_p)
-            if src_hash and verified_hash != src_hash:
-                # Mismatch: clean up dst, return HASH_MISMATCH.
-                # Source untouched (no index update, no trash).
-                try:
-                    dst_p.unlink()
-                except OSError:
-                    pass
-                return (MigrationOutcome.HASH_MISMATCH, verified_hash)
+        # Steps 1-5: copy to a private file, check it, then publish it
+        # under a name that must still be free.
+        outcome, src_hash, verified_hash, copy_error = self._copy_verified(
+            src_p, dst_p, src_xxhash=progress.src_xxhash, verify_hash=verify_hash,
+        )
+        if outcome is not MigrationOutcome.COPIED:
+            logger.warning("not moved: {p}: {e}", p=str(src_p), e=copy_error)
+            return (outcome, verified_hash)
 
         if keep_source:
             # keep-source: dst created+verified, src untouched, index NOT updated
@@ -3046,10 +2667,7 @@ class MigrationService:
                     )
                     self.audit.insert(entry)
                 except Exception as e:  # noqa: BLE001
-                    logger.warning(
-                        "MigrationService: audit append failed for {cid}: {e}",
-                        cid=progress.curator_id, e=e,
-                    )
+                    problems.note(problems.NOT_LOGGED, error=e)
             return (MigrationOutcome.COPIED, verified_hash)
 
         # Step 6: index update (curator_id stays, source_path changes)
@@ -3061,15 +2679,8 @@ class MigrationService:
         entity.source_path = progress.dst_path
         self.files.update(entity)
 
-        # Step 7: trash source (best-effort; index already correct)
-        try:
-            from curator._vendored.send2trash import send2trash
-            send2trash(str(src_p))
-        except Exception as e:  # noqa: BLE001
-            logger.warning(
-                "MigrationService: trash failed for {p}: {e}",
-                p=str(src_p), e=e,
-            )
+        # Step 7: hold the source (index already correct)
+        source_problem = self._hold_source(src_p, progress.dst_path)
 
         # Step 8: audit (with job_id in details for cross-reference)
         if self.audit is not None:
@@ -3081,6 +2692,8 @@ class MigrationService:
                     "xxhash3_128": verified_hash or src_hash,
                     "job_id": str(progress.job_id),
                 }
+                if source_problem:
+                    details["source_problem"] = source_problem
                 if source_id is not None:
                     # v1.6.1: see _audit_move/_audit_copy v1.6.1 docstring
                     details["src_source_id"] = source_id
@@ -3095,14 +2708,11 @@ class MigrationService:
                 )
                 self.audit.insert(entry)
             except Exception as e:  # noqa: BLE001
-                logger.warning(
-                    "MigrationService: audit append failed for {cid}: {e}",
-                    cid=progress.curator_id, e=e,
-                )
+                problems.note(problems.NOT_LOGGED, error=e)
 
         # Phase 3 P2: if conflict resolution prepared dst, surface the variant
-        # outcome (MOVED_OVERWROTE_WITH_BACKUP / MOVED_RENAMED_WITH_SUFFIX) so the
-        # report distinguishes them from plain MOVED.
+        # outcome (MOVED_RENAMED_WITH_SUFFIX) so the report distinguishes it
+        # from plain MOVED.
         if outcome_override is not None:
             return (outcome_override, verified_hash)
         return (MigrationOutcome.MOVED, verified_hash)
@@ -3142,14 +2752,11 @@ class MigrationService:
         # On SKIPPED_COLLISION, dispatch on self._on_conflict_mode:
         #   skip                  -> return SKIPPED_COLLISION (v1.2.0 behavior)
         #   fail                  -> raise MigrationConflictError (worker maps to FAILED_DUE_TO_CONFLICT)
-        #   overwrite-with-backup -> _cross_source_overwrite_with_backup_for_progress;
-        #                            on success, finalize as MOVED_OVERWROTE_WITH_BACKUP
+        #   overwrite-with-backup -> refused: nothing touches the existing file
         #   rename-with-suffix    -> _cross_source_rename_with_suffix_for_progress;
         #                            on success, mutate progress.dst_path + finalize as
         #                            MOVED_RENAMED_WITH_SUFFIX
-        # Plugins that don't implement curator_source_rename or 9999
-        # exhaustion degrade to v1.3.0 skip-with-warning behavior
-        # (helpers emit audit + return None).
+        # 9999 exhaustion degrades to skip (the helper audits + returns None).
         final_outcome = MigrationOutcome.MOVED
         if outcome == MigrationOutcome.SKIPPED_COLLISION:
             mode = self._on_conflict_mode
@@ -3173,29 +2780,17 @@ class MigrationService:
                             },
                         )
                     except Exception as e:  # noqa: BLE001
-                        logger.warning(
-                            "MigrationService: conflict audit failed for {cid}: {e}",
-                            cid=progress.curator_id, e=e,
-                        )
+                        problems.note(problems.NOT_LOGGED, error=e)
                 raise MigrationConflictError(
                     progress.dst_path, src_path=progress.src_path,
                 )
             if mode == "overwrite-with-backup":
-                retry_result = (
-                    self._cross_source_overwrite_with_backup_for_progress(
-                        progress, verify_hash=verify_hash,
-                        src_source_id=src_source_id,
-                        dst_source_id=dst_source_id,
-                    )
+                self._emit_progress_audit_conflict(
+                    progress, mode="overwrite-with-backup-refused",
+                    details_extra={"cross_source": True, "error": OVERWRITE_OFF},
                 )
-                if retry_result is None:
-                    return (MigrationOutcome.SKIPPED_COLLISION, None)
-                retry_outcome2, actual_dst_file_id, verified_hash = retry_result
-                if retry_outcome2 != MigrationOutcome.MOVED:
-                    # HASH_MISMATCH or unexpected SKIPPED_COLLISION on retry.
-                    return (retry_outcome2, verified_hash)
-                final_outcome = MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP
-            elif mode == "rename-with-suffix":
+                return (outcome, None)
+            if mode == "rename-with-suffix":
                 retry_result = (
                     self._cross_source_rename_with_suffix_for_progress(
                         progress, verify_hash=verify_hash,
@@ -3241,10 +2836,7 @@ class MigrationService:
                     )
                     self.audit.insert(entry)
                 except Exception as e:  # noqa: BLE001
-                    logger.warning(
-                        "MigrationService: audit append failed for {cid}: {e}",
-                        cid=progress.curator_id, e=e,
-                    )
+                    problems.note(problems.NOT_LOGGED, error=e)
             return (MigrationOutcome.COPIED, verified_hash)
 
         # Step 6: update FileEntity -- BOTH source_id AND source_path change
@@ -3257,19 +2849,20 @@ class MigrationService:
         entity.source_path = actual_dst_file_id
         self.files.update(entity)
 
-        # Step 7: trash src via plugin hook (to_trash=True is recoverable)
+        # Step 7: hold src via plugin hook
+        source_problem: str | None = None
         try:
-            self._hook_first_result(
+            if not self._hook_first_result(
                 "curator_source_delete",
                 source_id=src_source_id,
                 file_id=progress.src_path,
                 to_trash=True,
-            )
-        except Exception as e:  # noqa: BLE001 -- trash failure is non-fatal
-            logger.warning(
-                "MigrationService: cross-source trash failed for {p}: {e}",
-                p=progress.src_path, e=e,
-            )
+            ):
+                source_problem = "[source not confirmed held: the source refused]"
+        except Exception as e:  # noqa: BLE001 -- non-fatal, but reported
+            source_problem = f"[source not confirmed held: {type(e).__name__}: {e}]"
+        if source_problem:
+            problems.note(problems.NOT_HELD, where=progress.src_path, error=source_problem)
 
         # Step 8: audit (with job_id + cross_source marker)
         if self.audit is not None:
@@ -3288,14 +2881,12 @@ class MigrationService:
                         "xxhash3_128": verified_hash or progress.src_xxhash,
                         "job_id": str(progress.job_id),
                         "cross_source": True,
+                        **({"source_problem": source_problem} if source_problem else {}),
                     },
                 )
                 self.audit.insert(entry)
             except Exception as e:  # noqa: BLE001
-                logger.warning(
-                    "MigrationService: audit append failed for {cid}: {e}",
-                    cid=progress.curator_id, e=e,
-                )
+                problems.note(problems.NOT_LOGGED, error=e)
 
         return (final_outcome, verified_hash)
 

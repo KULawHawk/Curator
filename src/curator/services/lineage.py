@@ -27,6 +27,7 @@ from uuid import UUID
 import pluggy
 from loguru import logger
 
+from curator.services import problems
 from curator.models.file import FileEntity
 from curator.models.lineage import LineageEdge, LineageKind
 from curator.storage.queries import FileQuery
@@ -187,7 +188,7 @@ class LineageService:
 
         Uses indexed columns to avoid O(n²). Sources of candidates:
 
-          * Same xxhash3_128  -> DUPLICATE candidates
+          * Same sha256       -> DUPLICATE candidates
           * Same size         -> NEAR_DUPLICATE / DERIVED_FROM candidates
           * Has fuzzy_hash    -> NEAR_DUPLICATE candidates (we have one too)
           * Same parent dir   -> VERSION_OF candidates
@@ -196,9 +197,9 @@ class LineageService:
         """
         candidates: dict[UUID, FileEntity] = {}
 
-        # Same xxhash bucket
-        if file.xxhash3_128:
-            for f in self.files.find_by_hash(file.xxhash3_128):
+        # Same content
+        if file.sha256:
+            for f in self.files.find_by_sha256(file.sha256):
                 if f.curator_id != file.curator_id:
                     candidates[f.curator_id] = f
 
@@ -267,8 +268,8 @@ class LineageService:
                 # Direct children only (not nested).
                 if Path(f.source_path).parent == Path(file.source_path).parent:
                     candidates[f.curator_id] = f
-        except Exception as e:  # pragma: no cover — defensive
-            logger.warning("parent-dir candidate query failed: {e}", e=e)
+        except Exception as e:  # noqa: BLE001
+            problems.note("links between files could not all be looked for", error=e)
 
         return list(candidates.values())
 

@@ -31,6 +31,8 @@ from curator.plugins.core.gdrive_source import (
     SOURCE_TYPE as GDRIVE_SOURCE_TYPE,
 )
 
+pytestmark = pytest.mark.usefixtures("network_on")
+
 
 # ===========================================================================
 # Local FS impl
@@ -82,7 +84,7 @@ class TestLocalRename:
         existing.write_bytes(b"existing content")
         plugin = LocalPlugin()
 
-        with pytest.raises(FileExistsError, match="already exists"):
+        with pytest.raises(FileExistsError):
             plugin.curator_source_rename(
                 "local", str(original), "collision.mp3",
             )
@@ -91,24 +93,6 @@ class TestLocalRename:
         assert original.read_bytes() == b"src content"
         # Collision target untouched
         assert existing.read_bytes() == b"existing content"
-
-    def test_rename_with_overwrite_true_replaces(self, tmp_path: Path):
-        """overwrite=True replaces an existing sibling atomically."""
-        original = tmp_path / "src.mp3"
-        original.write_bytes(b"new content")
-        existing = tmp_path / "collision.mp3"
-        existing.write_bytes(b"old content")
-        plugin = LocalPlugin()
-
-        info = plugin.curator_source_rename(
-            "local", str(original), "collision.mp3", overwrite=True,
-        )
-
-        assert info is not None
-        assert info.file_id == str(existing)
-        assert not original.exists()
-        # Collision target now has the source's content
-        assert existing.read_bytes() == b"new content"
 
     def test_rename_returns_none_for_non_local_source_id(self, tmp_path: Path):
         """Plugin returns None when source_id doesn't match its SOURCE_TYPE."""
@@ -255,35 +239,6 @@ class TestGdriveRename:
         )
 
         assert info is not None
-        assert upload_calls["count"] == 1
-        assert f["title"] == "new.pdf"
-
-    def test_rename_with_overwrite_trashes_collider_then_renames(self):
-        """overwrite=True trashes any colliding sibling before the rename."""
-        f, _, upload_calls, _ = _make_fake_drive_file(
-            "drive_id_1", "old.pdf", parent_id="parent_a",
-        )
-        # Manually construct a collider that tracks Trash calls
-        collider_trash = {"count": 0}
-
-        class _Collider(dict):
-            def __init__(self):
-                super().__init__({"id": "drive_id_collider", "title": "new.pdf"})
-
-            def Trash(self):
-                collider_trash["count"] += 1
-
-        collider = _Collider()
-        client, _ = _make_fake_client(f, sibling_files=[collider])
-        plugin = GDrivePlugin()
-        plugin.set_drive_client("gdrive", client)
-
-        info = plugin.curator_source_rename(
-            "gdrive", "drive_id_1", "new.pdf", overwrite=True,
-        )
-
-        assert info is not None
-        assert collider_trash["count"] == 1, "collider was not trashed"
         assert upload_calls["count"] == 1
         assert f["title"] == "new.pdf"
 

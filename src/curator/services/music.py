@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
+from curator.services import guard
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +350,7 @@ class MusicService:
         p = Path(path)
         if not self.is_audio_file(p):
             return None
-        if not p.exists():
+        if not p.exists() or guard.current().open_rule(p):
             return None
         if not _mutagen_available():
             logger.debug(

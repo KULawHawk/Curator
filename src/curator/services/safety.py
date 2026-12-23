@@ -54,6 +54,9 @@ from typing import Iterable
 
 from loguru import logger
 
+from curator.services import problems
+from curator.services.approved import plain
+
 
 # ---------------------------------------------------------------------------
 # Public types
@@ -185,25 +188,19 @@ def find_project_root(path: Path, max_depth: int = 12) -> Path | None:
     within ``max_depth`` levels. Doesn't follow symlinks past the start
     point.
     """
-    try:
-        current = path.resolve(strict=False)
-    except (OSError, RuntimeError):
-        return None
+    current = path.resolve(strict=False)  # an error here must not mean "no project"
     if current.is_file():
         current = current.parent
 
     for _ in range(max_depth):
         if not current.exists():
             return None
-        try:
-            for marker in PROJECT_MARKERS:
-                if (current / marker).exists():
-                    return current
-            for pattern in PROJECT_MARKER_PATTERNS:
-                if any(current.glob(pattern)):
-                    return current
-        except OSError:
-            return None
+        for marker in PROJECT_MARKERS:
+            if (current / marker).exists():
+                return current
+        for pattern in PROJECT_MARKER_PATTERNS:
+            if any(current.glob(pattern)):
+                return current
         if current.parent == current:
             return None  # reached filesystem root
         current = current.parent
@@ -358,13 +355,10 @@ def get_default_os_managed_paths() -> list[Path]:
 
 def _is_under(path: Path, root: Path) -> bool:
     """True if ``path`` is at or below ``root`` (resolved, case-insensitive on Windows)."""
-    try:
-        path_r = path.resolve(strict=False)
-        root_r = root.resolve(strict=False)
-    except (OSError, RuntimeError):
-        return False
+    path_r = path.resolve(strict=False)  # an error here must not mean "no"
+    root_r = root.resolve(strict=False)
     if sys.platform == "win32":
-        return str(path_r).lower().startswith(str(root_r).lower())
+        return plain(str(path_r)).lower().startswith(plain(str(root_r)).lower())
     return str(path_r).startswith(str(root_r))  # pragma: no cover — set aside v1.7.84 (see docs/PLATFORM_SCOPE.md)
 
 
@@ -381,31 +375,33 @@ def _psutil_available() -> bool:
     return True
 
 
+UNSEEN = "could not check every program for open files"
+
+
 def find_handle_holders(path: Path) -> list[str]:
     """Return process names holding open handles to ``path``.
 
     Returns an empty list if:
-      * psutil isn't installed (silent skip \u2014 the caller decides what to do)
+      * psutil isn't installed (noted)
       * the path doesn't exist
       * no process holds it
-      * we lack permissions to enumerate (logged as debug)
+      * we lack permission to look into a program (noted, unless another
+        program was found to hold it)
 
     This is the slow signal in SafetyService \u2014 typically O(N) over
     running processes, with each process's open_files() being a syscall.
     Caching results with a TTL is sensible at higher layers.
     """
     if not _psutil_available():
+        problems.note(UNSEEN, where=path, error="psutil is not installed")
         return []
     if not path.exists():
         return []
 
     import psutil
 
-    try:
-        target = path.resolve(strict=False)
-    except (OSError, RuntimeError):
-        return []
-
+    target = path.resolve(strict=False)
+    unseen: object = None
     holders: list[str] = []
     for proc in psutil.process_iter(["pid", "name"]):
         try:
@@ -416,16 +412,14 @@ def find_handle_holders(path: Path) -> list[str]:
                         if name not in holders:
                             holders.append(name)
                         break
-                except (OSError, RuntimeError):
-                    continue
-        except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
-            continue
-        except Exception as e:  # pragma: no cover - very defensive
-            logger.debug(
-                "find_handle_holders: process iteration error pid={pid}: {e}",
-                pid=proc.info.get("pid"), e=e,
-            )
-            continue
+                except (OSError, RuntimeError) as e:
+                    unseen = e
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            continue  # it has ended, so it holds nothing
+        except Exception as e:  # noqa: BLE001 -- usually AccessDenied
+            unseen = e
+    if unseen is not None and not holders:
+        problems.note(UNSEEN, where=path, error=unseen)
     return holders
 
 
@@ -512,16 +506,11 @@ class SafetyService:
                 break  # one is enough; don't flood concerns with multiple matches
 
         # 3. Symlink (CAUTION) \u2014 cheap, no I/O beyond a single lstat.
-        try:
-            if p.is_symlink():
-                report.add_concern(
-                    SafetyConcern.SYMLINK,
-                    "path is a symbolic link / junction / reparse point",
-                )
-        except OSError:
-            # A path that fails lstat is suspicious enough that we
-            # surface it but won't escalate further.
-            pass
+        if p.is_symlink():
+            report.add_concern(
+                SafetyConcern.SYMLINK,
+                "path is a symbolic link / junction / reparse point",
+            )
 
         # 4. Project file (CAUTION)
         proj = find_project_root(p)

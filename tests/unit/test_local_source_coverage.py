@@ -16,19 +16,19 @@ Closes ~50 uncovered lines + 7 partial branches:
 
 from __future__ import annotations
 
-import os
-import sys
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from curator.services import problems
 from curator.plugins.core.local_source import (
     Plugin,
     _matches_ignore,
     _stat_to_file_stat,
 )
+
+pytestmark = pytest.mark.usefixtures("working_door")
 
 
 # ---------------------------------------------------------------------------
@@ -129,28 +129,28 @@ def test_iter_skips_directories_and_ignored_paths(tmp_path):
     # subdir is skipped because is_file() is False on the dir itself
 
 
-def test_iter_swallows_oserror_during_stat(tmp_path, monkeypatch):
-    # Lines 170-173: OSError during is_file/stat → continue.
+def test_iter_reports_oserror_during_stat(tmp_path, monkeypatch):
     plugin = Plugin()
     proj = tmp_path / "proj"
     proj.mkdir()
     bad_file = proj / "bad.txt"
     bad_file.write_text("x")
 
-    orig_is_file = Path.is_file
+    orig_stat = Path.stat
 
-    def boom_is_file(self):
+    def boom_stat(self, **kw):
         if str(self) == str(bad_file):
             raise OSError("simulated permission denied")
-        return orig_is_file(self)
-    monkeypatch.setattr(Path, "is_file", boom_is_file)
+        return orig_stat(self, **kw)
+    monkeypatch.setattr(Path, "stat", boom_stat)
+    problems.reset()
 
-    # No exception — bad_file just gets skipped.
     results = list(plugin._iter(
         source_id="local", root=str(proj), options={},
     ))
     names = [Path(r.file_id).name for r in results]
     assert "bad.txt" not in names
+    assert sum(problems.found().values()) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -165,13 +165,13 @@ def test_read_bytes_returns_none_for_non_owned_source():
     ) is None
 
 
-def test_read_bytes_returns_none_on_oserror(tmp_path):
-    # Lines 201-202: open() raises OSError → return None.
+def test_read_bytes_says_why_it_failed(tmp_path):
     plugin = Plugin()
     missing = tmp_path / "missing.bin"
-    assert plugin.curator_source_read_bytes(
-        source_id="local", file_id=str(missing), offset=0, length=10,
-    ) is None
+    with pytest.raises(FileNotFoundError):
+        plugin.curator_source_read_bytes(
+            source_id="local", file_id=str(missing), offset=0, length=10,
+        )
 
 
 def test_read_bytes_reads_partial_file(tmp_path):
@@ -253,97 +253,9 @@ def test_delete_returns_none_for_non_owned_source():
     ) is None
 
 
-def test_delete_with_to_trash_uses_send2trash_when_available(
-    tmp_path, monkeypatch,
-):
-    # Lines 302-304: send2trash import succeeds, send2trash(file_id)
-    # fires, return True. The send2trash PyPI package isn't a hard
-    # Curator dep (the vendored copy lives at curator._vendored.send2trash);
-    # the `from send2trash import send2trash` line in production code
-    # is "use it IF it happens to be installed" defensive logic. Inject
-    # a fake send2trash module into sys.modules so the import succeeds.
-    import types
-    plugin = Plugin()
-    target = tmp_path / "delme.txt"
-    target.write_text("x")
-
-    calls = []
-    def recording_send2trash(path):
-        calls.append(path)
-        Path(path).unlink()
-
-    fake_module = types.ModuleType("send2trash")
-    fake_module.send2trash = recording_send2trash
-    monkeypatch.setitem(sys.modules, "send2trash", fake_module)
-
-    result = plugin.curator_source_delete(
-        source_id="local", file_id=str(target), to_trash=True,
-    )
-    assert result is True
-    assert calls == [str(target)]
-    assert not target.exists()
-
-
-def test_delete_with_to_trash_falls_back_to_os_remove_on_import_error(
-    tmp_path, monkeypatch,
-):
-    # Lines 305-310: send2trash ImportError → fall back to os.remove.
-    plugin = Plugin()
-    target = tmp_path / "delme.txt"
-    target.write_text("x")
-
-    monkeypatch.setitem(sys.modules, "send2trash", None)
-
-    result = plugin.curator_source_delete(
-        source_id="local", file_id=str(target), to_trash=True,
-    )
-    assert result is True
-    assert not target.exists()
-
-
-def test_delete_without_to_trash_uses_os_remove(tmp_path):
-    # Lines 311-312: to_trash=False → direct os.remove.
-    plugin = Plugin()
-    target = tmp_path / "delme.txt"
-    target.write_text("x")
-
-    result = plugin.curator_source_delete(
-        source_id="local", file_id=str(target), to_trash=False,
-    )
-    assert result is True
-    assert not target.exists()
-
-
 # ---------------------------------------------------------------------------
 # curator_source_write tmpfile cleanup (366-367)
 # ---------------------------------------------------------------------------
-
-
-def test_write_swallows_unlink_oserror_during_cleanup(tmp_path, monkeypatch):
-    # Lines 363-367: an exception during write triggers cleanup; if the
-    # cleanup unlink itself fails (OSError), it's swallowed and the
-    # original exception still propagates.
-    plugin = Plugin()
-    parent = tmp_path
-    name = "out.bin"
-
-    # Force os.replace to raise so we enter the cleanup branch.
-    def boom_replace(src, dst):
-        raise OSError("replace failed")
-    monkeypatch.setattr(os, "replace", boom_replace)
-
-    # Then force os.unlink to ALSO raise inside cleanup.
-    orig_unlink = os.unlink
-
-    def boom_unlink(path):
-        raise OSError("unlink failed")
-    monkeypatch.setattr(os, "unlink", boom_unlink)
-
-    # The original OSError ("replace failed") still propagates.
-    with pytest.raises(OSError, match="replace failed"):
-        plugin.curator_source_write(
-            source_id="local", parent_id=str(parent), name=name, data=b"x",
-        )
 
 
 # ---------------------------------------------------------------------------

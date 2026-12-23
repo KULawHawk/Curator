@@ -44,6 +44,7 @@ from typing import Any
 from loguru import logger
 
 from curator.services.music import sanitize_path_component
+from curator.services import guard, problems
 
 
 # ---------------------------------------------------------------------------
@@ -229,7 +230,7 @@ class PhotoService:
         p = Path(path)
         if not self.is_photo_file(p):
             return None
-        if not p.exists():
+        if not p.exists() or guard.current().open_rule(p):
             return None
 
         meta = PhotoMetadata()
@@ -245,9 +246,7 @@ class PhotoService:
                 meta.taken_at = datetime.fromtimestamp(stat_mtime)
                 meta.taken_at_source = "mtime"
             except OSError as e:
-                logger.debug(
-                    "PhotoService: stat failed for {p}: {e}", p=p, e=e,
-                )
+                problems.unless_gone(problems.DETAILS, p, e)
                 # Leave taken_at as None \u2014 propose_destination handles it.
 
         return meta

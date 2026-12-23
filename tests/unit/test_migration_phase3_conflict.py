@@ -34,6 +34,8 @@ from curator.services.migration import (
 )
 from curator.services.safety import SafetyLevel
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -211,67 +213,6 @@ class TestFailMode:
 # ---------------------------------------------------------------------------
 
 
-class TestOverwriteWithBackup:
-    """on_conflict='overwrite-with-backup' renames dst to backup, then proceeds."""
-
-    def test_backup_path_format(self, tmp_path: Path):
-        """_compute_backup_path produces <stem>.curator-backup-<UTC-iso8601><ext>."""
-        dst = tmp_path / "music" / "Pink Floyd - Money.mp3"
-        dst.parent.mkdir(parents=True)
-        dst.write_bytes(b"")
-
-        backup = MigrationService._compute_backup_path(dst)
-        # Same parent dir
-        assert backup.parent == dst.parent
-        # Stem starts with the original stem + .curator-backup-
-        assert backup.stem.startswith("Pink Floyd - Money.curator-backup-")
-        # Extension preserved
-        assert backup.suffix == ".mp3"
-        # Filename contains a timestamp (4 digits for year)
-        assert "20" in backup.stem  # 2026, 2027, etc.
-
-    def test_overwrite_with_backup_renames_dst_then_moves(self, src_dst):
-        """Successful overwrite: dst renamed to backup, then src moved to dst."""
-        src, dst = src_dst
-        dst.write_bytes(b"old content")
-        old_dst_size = dst.stat().st_size
-
-        svc = _make_service()
-        plan = _make_plan_with_one_move(src, dst)
-        # Disable verify_hash + the index/trash side effects so we focus on
-        # the conflict-resolution behavior. file_repo is mocked.
-        report = svc.apply(plan, verify_hash=False,
-                           on_conflict="overwrite-with-backup")
-
-        assert len(report.moves) == 1
-        m = report.moves[0]
-        assert m.outcome == MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP
-        assert report.moved_count == 1
-        assert report.skipped_count == 0
-        assert report.failed_count == 0
-        # The old dst content is preserved at the backup path
-        backups = list(dst.parent.glob("song.curator-backup-*.mp3"))
-        assert len(backups) == 1
-        assert backups[0].read_bytes() == b"old content"
-        assert backups[0].stat().st_size == old_dst_size
-        # New dst has the src content
-        assert dst.read_bytes() == b"new content"
-
-    def test_overwrite_with_backup_copied_count_in_report(self, src_dst):
-        """MOVED_OVERWROTE_WITH_BACKUP counts toward report.moved_count."""
-        src, dst = src_dst
-        dst.write_bytes(b"old content")
-
-        svc = _make_service()
-        plan = _make_plan_with_one_move(src, dst)
-        report = svc.apply(plan, verify_hash=False,
-                           on_conflict="overwrite-with-backup")
-
-        # Specifically: moved_count picks up MOVED_OVERWROTE_WITH_BACKUP
-        assert report.moved_count == 1
-        assert report.bytes_moved == len(b"new content")
-
-
 # ---------------------------------------------------------------------------
 # TestRenameWithSuffix
 # ---------------------------------------------------------------------------
@@ -329,26 +270,6 @@ class TestRenameWithSuffix:
 
 class TestAuditConflictDetails:
     """migration.conflict_resolved audit details vary by mode."""
-
-    def test_audit_overwrite_with_backup_includes_backup_path(self, src_dst):
-        """overwrite-with-backup audit contains backup_path field."""
-        src, dst = src_dst
-        dst.write_bytes(b"old content")
-        audit = _make_audit_mock()
-        svc = _make_service(audit=audit)
-        plan = _make_plan_with_one_move(src, dst)
-
-        svc.apply(plan, verify_hash=False, on_conflict="overwrite-with-backup")
-
-        conflicts = [
-            c for c in audit.log_calls
-            if c["action"] == "migration.conflict_resolved"
-        ]
-        assert len(conflicts) == 1
-        details = conflicts[0]["details"]
-        assert details["mode"] == "overwrite-with-backup"
-        assert "backup_path" in details
-        assert ".curator-backup-" in details["backup_path"]
 
     def test_audit_rename_with_suffix_includes_suffix_n(self, src_dst):
         """rename-with-suffix audit contains suffix_n + renamed_dst fields."""

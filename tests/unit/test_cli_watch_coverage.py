@@ -224,9 +224,10 @@ class TestWatchWithApply:
             ["--db", str(isolated_cli_db["db_path"]),
              "watch", "--apply"],
         )
-        # Should NOT exit on scan_paths failure - logged + continues
-        assert result.exit_code == 0
+        # Watching goes on after a failure, and the end says it is incomplete.
+        assert result.exit_code == 1
         combined = result.stdout + (result.stderr or "")
+        assert "INCOMPLETE" in combined
         assert "scan_paths failed" in combined
 
     def test_apply_scan_with_errors_in_report(

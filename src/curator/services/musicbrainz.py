@@ -42,6 +42,8 @@ from typing import Any
 
 from loguru import logger
 
+from curator import build_policy
+
 
 # Default User-Agent. Per MB's TOS, this MUST identify the application
 # + contact. Callers SHOULD override the contact via the constructor.
@@ -148,6 +150,8 @@ class MusicBrainzClient:
         Total: at most 2 HTTP requests per call. MB's library
         auto-throttles to 1 req/sec.
         """
+        if not build_policy.NETWORK_FEATURES:
+            return None
         if not artist or not title:
             return None
         if not _musicbrainzngs_available():

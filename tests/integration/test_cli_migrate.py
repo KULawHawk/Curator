@@ -31,6 +31,9 @@ from curator.models.file import FileEntity
 from curator.models.source import SourceConfig
 
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
+
 @pytest.fixture
 def runner():
     return CliRunner()

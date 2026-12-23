@@ -8,7 +8,61 @@
 
 ## What Curator is, in one paragraph
 
-Curator gives every file in your indexed directories a stable identity (a `curator_id` derived from content hash), tracks lineage edges between files (e.g., "this is a copy of that," "this was renamed from that"), records every destructive operation in an append-only audit log, and routes every delete through the OS Recycle Bin so nothing is lost permanently without explicit confirmation. It's not a backup tool, not a sync tool, not a search engine — it's an **intelligence layer over files** that other tools (LLMs via MCP, scripts via CLI, your eyes via GUI) can query.
+Curator gives every file in your indexed directories a stable identity (a `curator_id` derived from content hash), tracks lineage edges between files (e.g., "this is a copy of that," "this was renamed from that"), records every destructive operation in an append-only audit log, and never deletes: anything you remove is moved to a holding folder on the same drive and written in a ledger. It's not a backup tool, not a sync tool, not a search engine — it's an **intelligence layer over files** that other tools (LLMs via MCP, scripts via CLI, your eyes via GUI) can query.
+
+## Before anything is read
+
+This build has a **hold** on: Curator will not list or open any file until a reviewed version turns it off. After that it also needs a **guard folder**, holding two private files that say what it must never open:
+
+```powershell
+curator --guard-dir "X:\path\to\guard" scan local "X:\folder"
+```
+
+or set `CURATOR_GUARD_DIR`. Examples of both files are in `docs/guard/`. If either file is missing or has a mistake, Curator stops and reads nothing. Keep the folder outside any Git repository and outside OneDrive. `curator doctor` shows whether the guard is ready.
+
+Last, it needs to know **which folders are approved**. Nothing is approved until you list it:
+
+```powershell
+curator --roots-file "X:\path\to\list.txt" --hash-roots-file "X:\path\to\open.txt" scan local "X:\folder"
+```
+
+or set `CURATOR_ROOTS_FILE` and `CURATOR_HASH_ROOTS_FILE`. Each is a plain text file with one full path per line.
+
+| List | What it allows |
+|---|---|
+| `--roots-file` | Listing: names, sizes and dates |
+| `--hash-roots-file` | Opening as well, to fingerprint the content |
+
+A line can be a folder (and everything in it) or one exact file. Curator ignores a line, and `curator doctor` says which and why, if it is a whole drive, your home folder or a folder above it, a guarded place, missing, not a full path, or overlaps another line.
+
+## How to tell whether it worked
+
+| Exit code | Last line | Meaning |
+|---|---|---|
+| 0 | none | No errors; anything skipped is listed above |
+| 1 | `INCOMPLETE:` or `FAIL:` | Part or all of it was not done; each line says what |
+| 2 | usage message | The command was typed wrong, or is off in this build |
+| 3 | `error:` | The guard, the hold or the approved folders refused it |
+
+## When space runs out
+
+Files in the holding folder wait 72 hours. For one batch of exact duplicates you can approve a shorter wait. Fill this in first:
+
+```toml
+[override]
+batches = "X:\\path\\to\\batches"   # batch files and reviews
+floor_gb = 20                     # offered only below this much free space on C:
+never = ["X:\\folder"]            # never offered; name at least one
+rebuildable = []                  # folders that need no second copy elsewhere
+```
+
+1. `curator cleanup duplicates --blocked-job "name of the job"` writes a batch.
+2. A different agent checks it and writes `<batch>.review.json` beside it: `{"batch_sha256": "...", "verdict": "PASS", "who": "...", "time": "2026-01-31T12:00:00-06:00"}`.
+3. `curator cleanup duplicates --batch <batch>` shows the card with every file and a new 6-digit code. Type the code to approve that batch. A wrong answer ends it; show the card again for another code.
+
+The card works only in a real console window, with nothing piped in or out. The code is never saved. The files move to the holding folder, which frees no space until they are purged; Curator does not do that.
+
+Curator cannot check who wrote a review: the second agent is whoever the file says, and the PASS time is the one it gives. Nor can it tell who is at the keyboard. A program that controls your screen could read the code.
 
 ## When to reach for Curator
 
@@ -106,11 +160,11 @@ Querying the audit log is how you answer "what actually happened to this file" o
 
 `curator trash` does NOT permanently delete. It:
 1. Captures the file's full metadata (path, hash, lineage, bundle memberships)
-2. Sends the actual file to the OS Recycle Bin (Windows) / `~/.Trash` (macOS)
+2. Moves the actual file into the holding folder set under `[retire]` in `curator.toml`, where a ledger line records it. If that isn't set up, nothing is removed
 3. Marks the file row in the index as trashed
 4. Writes an audit entry
 
-`curator restore` reverses the above. Until you empty the Recycle Bin, every trash is reversible.
+To put a held file back, move it by hand using the ledger, then run `curator scan`. `curator restore` works only for older records that point at the Recycle Bin.
 
 ### Plugins (Atrium safety + citation, plus core)
 
@@ -144,7 +198,7 @@ Run integrity + health checks against the index and the environment.
 curator doctor
 ```
 
-Reports: config source, DB path, log path, registered plugins, vendored dependency status (`ppdeep`, `send2trash`), index stats (file count, audit count), source list with file counts.
+Reports: config source, DB path, log path, registered plugins, vendored dependency status (`ppdeep`), whether removal is set up, index stats (file count, audit count), source list with file counts.
 
 **When to use:** any time something seems off, or after install.
 
@@ -228,7 +282,7 @@ Each defaults to plan-mode; pass `--apply` to actually trash items.
 
 ### `curator trash` and `curator restore`
 
-Soft-delete a file (it goes to OS Recycle Bin), or restore one.
+Move a file to the holding folder, or restore an older Recycle Bin record.
 
 ```powershell
 curator trash "C:\path\to\file.txt"                          # plan only
@@ -290,7 +344,7 @@ curator migrate --abort <job_id>                    # cancel
 Conflict handling (when destination already has a file):
 - `--on-conflict skip` (default): leave src unchanged, log skipped
 - `--on-conflict fail`: stop the job
-- `--on-conflict overwrite-with-backup`: rename existing dst to `<name>.bak`, then move src
+- `--on-conflict overwrite-with-backup`: no longer available; skips the file
 - `--on-conflict rename-with-suffix`: write src to `<name>_2.ext`, etc.
 
 Cross-source retry: `--max-retries 3` for transient quota/rate-limit errors.
@@ -439,7 +493,7 @@ All MCP tools are **read-only**. Destructive operations (trash, migrate apply, e
 | **Inbox** | Pending review queue | (read-only viewer) |
 | **Browser** | Every indexed file | Right-click → "Send to Trash..." |
 | **Bundles** | All bundles + member counts | Right-click → "Dissolve" / "New" / "Edit" |
-| **Trash** | Trashed file records | Right-click → "Restore..." (often raises `RestoreImpossibleError` on Windows due to send2trash limitation; manual restore from Recycle Bin is the workaround) |
+| **Trash** | Trashed file records | Right-click → "Restore..." (held files are put back by hand from the holding folder's ledger) |
 | **Migrate** | Phase 2 migration jobs + per-file progress | View status, abort, resume |
 | **Audit Log** | Audit log table | (read-only viewer) |
 | **Settings** | Config table | (read-only viewer in v1.6) |

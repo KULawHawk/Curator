@@ -206,13 +206,8 @@ def curator_source_rename(
     plugins should implement the equivalent same-parent rename without
     re-uploading bytes.
 
-    Tracer Phase 4 (v1.4.0+) calls this from :class:`MigrationService`'s
-    cross-source ``--on-conflict=overwrite-with-backup`` dispatch to
-    rename the existing destination file out of the way (e.g.,
-    ``foo.mp3`` -> ``foo.curator-backup-2026-05-08T17-30-00Z.mp3``)
-    before proceeding with the cross-source transfer. v1.3.0 had to
-    degrade those modes to skip with a warning because no rename hook
-    existed; v1.4.0 closes that gap.
+    Curator itself no longer calls this: it used to move an existing
+    destination file aside for ``overwrite-with-backup``, which is off.
 
     Hook semantics:
 

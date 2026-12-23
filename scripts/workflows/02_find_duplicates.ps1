@@ -78,9 +78,9 @@ Write-Host ""
 Write-Host "  Full JSON report saved: $reportPath" -ForegroundColor Cyan
 
 # ---- Phase 3: apply ----
-Show-Section "Phase 3 - Apply (optional, REVERSIBLE via Recycle Bin)"
+Show-Section "Phase 3 - Apply (optional, moves to the holding folder)"
 Write-Host "  Strategy: --keep $Keep"
-Write-Host "  Each duplicate group keeps ONE member ($Keep), the rest go to Recycle Bin."
+Write-Host "  Each duplicate group keeps ONE member ($Keep), the rest go to the holding folder."
 
 if (-not (Read-Confirmation "Trash $totalDuplicateFiles redundant copies (~$reclaimMB MB) now?" -Default "no")) {
     Write-Host "Skipped. Nothing changed." -ForegroundColor Yellow

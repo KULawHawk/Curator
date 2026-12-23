@@ -33,7 +33,6 @@ introspectable after the fact even if the manifest gets deleted.
 from __future__ import annotations
 
 import json
-import shutil
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -50,6 +49,8 @@ from curator.services.music import MusicService
 from curator.services.musicbrainz import MusicBrainzClient
 from curator.services.document import DocumentService
 from curator.services.photo import PhotoService
+from curator.services import guard, problems
+from curator.services.scratch import move_file, rename_no_clobber, write_own_record
 from curator.services.safety import (
     SafetyConcern,
     SafetyLevel,
@@ -64,6 +65,12 @@ from curator.storage.repositories.file_repo import FileRepository
 # Manifest filename written into the stage_root after a stage operation.
 # The leading dot keeps it out of the way of the user's organized files.
 STAGE_MANIFEST_NAME = ".curator_stage_manifest.json"
+
+
+def _move_file(src: str | Path, dst: str | Path) -> None:
+    guard.current().refuse(src)
+    guard.current().refuse(dst, is_dir=False)
+    move_file(src, dst)
 
 
 @dataclass
@@ -329,9 +336,7 @@ class OrganizeService:
         try:
             files = self.files.query(query)
         except Exception as e:
-            logger.error("organize: file query failed: {e}", e=e)
-            plan.completed_at = utcnow_naive()
-            return plan
+            raise problems.StepFailed(f"the index could not be read: {e}") from e
 
         # For organize_type="code", discover projects ONCE up front by
         # walking root_prefix (or the union of file dirs if no prefix).
@@ -350,9 +355,7 @@ class OrganizeService:
                 try:
                     code_projects = self.code.find_projects(code_walk_root)
                 except Exception as e:
-                    logger.warning(
-                        "organize: code project discovery failed: {e}", e=e,
-                    )
+                    problems.note("code projects could not be looked for", error=e)
 
         for f in files:
             try:
@@ -583,7 +586,7 @@ class OrganizeService:
 
             try:
                 staged.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(f.source_path, str(staged))
+                _move_file(f.source_path, staged)
             except Exception as e:
                 logger.error(
                     "stage move failed for {p}: {e}",
@@ -628,10 +631,11 @@ class OrganizeService:
                             "mode": mode,
                         },
                     )
-                except Exception as e:  # pragma: no cover — defensive
-                    logger.warning("{m} audit log failed: {e}", m=mode, e=e)
+                except Exception as e:  # noqa: BLE001
+                    problems.note(problems.NOT_LOGGED, error=e)
 
         report.completed_at = utcnow_naive()
+        problems.note("a file was not moved", where=report.stage_root, count=report.failed_count)
 
         # Write/merge the manifest. If a manifest already exists at the
         # stage_root (e.g. a prior partial run), merge our new entries
@@ -691,15 +695,19 @@ class OrganizeService:
         """Append successful moves to the manifest file under stage_root."""
         manifest_path = stage_root / STAGE_MANIFEST_NAME
         existing: list[dict] = []
+        aside: Path | None = None
         if manifest_path.exists():
             try:
                 existing = json.loads(manifest_path.read_text(encoding="utf-8"))
                 if not isinstance(existing, list):
                     existing = []
-            except (OSError, json.JSONDecodeError):
-                logger.warning(
-                    "existing manifest at {p} is unreadable; rewriting",
-                    p=manifest_path,
+            except (OSError, json.JSONDecodeError) as e:
+                aside = manifest_path.with_name(
+                    f"{STAGE_MANIFEST_NAME}.unreadable-{utcnow_naive():%Y%m%dT%H%M%S%f}"
+                )
+                problems.note(
+                    "an unreadable undo list was set aside; it cannot undo earlier moves",
+                    where=aside, error=e,
                 )
                 existing = []
 
@@ -714,14 +722,11 @@ class OrganizeService:
             })
 
         try:
-            manifest_path.write_text(
-                json.dumps(existing, indent=2), encoding="utf-8"
-            )
+            if aside is not None:
+                rename_no_clobber(manifest_path, aside)
+            write_own_record(manifest_path, json.dumps(existing, indent=2))
         except OSError as e:
-            logger.error(
-                "failed to write stage manifest {p}: {e}",
-                p=manifest_path, e=e,
-            )
+            problems.note("the undo list was not saved", where=manifest_path, error=e)
 
     # ------------------------------------------------------------------
     # Revert mode
@@ -743,7 +748,7 @@ class OrganizeService:
           * **FAILED** — IO error.
 
         Successfully reverted entries are removed from the manifest.
-        If all entries succeed, the manifest file is deleted.
+        If all entries succeed, the manifest is left holding an empty list.
 
         Raises:
             FileNotFoundError: no manifest at stage_root.
@@ -806,7 +811,7 @@ class OrganizeService:
 
             try:
                 original_p.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(staged_p), str(original_p))
+                _move_file(staged_p, original_p)
             except Exception as e:
                 logger.error(
                     "revert move failed for {p}: {e}",
@@ -848,24 +853,17 @@ class OrganizeService:
                             "stage_root": str(stage_root_p),
                         },
                     )
-                except Exception as e:  # pragma: no cover
-                    logger.warning("revert audit log failed: {e}", e=e)
+                except Exception as e:  # noqa: BLE001
+                    problems.note(problems.NOT_LOGGED, error=e)
 
         report.completed_at = utcnow_naive()
+        problems.note("a file was not moved", where=report.stage_root, count=report.failed_count)
 
-        # Update or remove the manifest.
+        # Keep only what is still staged. An empty list means all is back.
         try:
-            if remaining:
-                manifest_path.write_text(
-                    json.dumps(remaining, indent=2), encoding="utf-8"
-                )
-            else:
-                manifest_path.unlink()
-        except OSError as e:  # pragma: no cover
-            logger.warning(
-                "failed to update manifest at {p}: {e}",
-                p=manifest_path, e=e,
-            )
+            write_own_record(manifest_path, json.dumps(remaining, indent=2))
+        except OSError as e:
+            problems.note("the undo list was not saved", where=manifest_path, error=e)
 
         logger.info(
             "revert complete: restored={r} skipped={s} failed={f} in {d:.2f}s",
@@ -913,18 +911,12 @@ class OrganizeService:
         try:
             cid = UUID(curator_id_str)
         except (ValueError, TypeError) as e:
-            logger.debug(
-                "organize index sync: bad curator_id {c}: {e}",
-                c=curator_id_str, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=new_path, error=e)
             return
         try:
             entity = self.files.get(cid)
         except Exception as e:  # noqa: BLE001
-            logger.debug(
-                "organize index sync: file_repo.get failed for {c}: {e}",
-                c=cid, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=new_path, error=e)
             return
         if entity is None:
             # File wasn't in the index; nothing to update. This shouldn't
@@ -939,10 +931,7 @@ class OrganizeService:
                 p=new_path, c=cid,
             )
         except Exception as e:  # noqa: BLE001
-            logger.debug(
-                "organize index sync: file_repo.update failed for {c}: {e}",
-                c=cid, e=e,
-            )
+            problems.note(problems.NOT_INDEXED, where=new_path, error=e)
 
 
 __all__ = [

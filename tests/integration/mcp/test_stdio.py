@@ -132,6 +132,25 @@ def tmp_curator_config(tmp_path):
     return env
 
 
+# The connection ships turned off, with no setting to turn it on, so these
+# tests change the constant inside the child process.
+_SWITCHED_ON = (
+    "from curator import build_policy; build_policy.CLAUDE_CONNECTION = True; "
+    "from curator.mcp.server import main; raise SystemExit(main([]))"
+)
+
+
+class TestSwitchedOffByDefault:
+    def test_real_command_refuses(self, tmp_curator_config):
+        result = subprocess.run(
+            [sys.executable, "-m", "curator.mcp.server"], env=tmp_curator_config,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
+        )
+        assert result.returncode == 3
+        assert result.stdout == ""
+        assert "off in this build" in result.stderr
+
+
 class TestMcpProtocolRoundtrip:
     """Full async MCP-client-to-subprocess-server protocol exercise."""
 
@@ -147,7 +166,7 @@ class TestMcpProtocolRoundtrip:
         async def run():
             params = StdioServerParameters(
                 command=sys.executable,
-                args=["-m", "curator.mcp.server"],
+                args=["-c", _SWITCHED_ON],
                 env=tmp_curator_config,
             )
             async with stdio_client(params) as (read, write):
@@ -175,7 +194,7 @@ class TestMcpProtocolRoundtrip:
         async def run():
             params = StdioServerParameters(
                 command=sys.executable,
-                args=["-m", "curator.mcp.server"],
+                args=["-c", _SWITCHED_ON],
                 env=tmp_curator_config,
             )
             async with stdio_client(params) as (read, write):
@@ -210,7 +229,7 @@ class TestMcpProtocolRoundtrip:
         async def run():
             params = StdioServerParameters(
                 command=sys.executable,
-                args=["-m", "curator.mcp.server"],
+                args=["-c", _SWITCHED_ON],
                 env=tmp_curator_config,
             )
             async with stdio_client(params) as (read, write):
