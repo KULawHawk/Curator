@@ -353,6 +353,11 @@ def network_on(monkeypatch):
 
 
 @pytest.fixture
+def shared_destinations_on(monkeypatch):
+    monkeypatch.setattr("curator.build_policy.SHARED_DESTINATIONS", True)
+
+
+@pytest.fixture
 def claude_connection_on(monkeypatch):
     monkeypatch.setattr("curator.build_policy.CLAUDE_CONNECTION", True)
 

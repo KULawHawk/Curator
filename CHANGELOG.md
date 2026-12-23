@@ -23,7 +23,8 @@ versioning where reasonable.
 
 - Copies are built in a private folder, checked by xxhash and SHA-256, then published under a name that must still be free. A file that appears mid-copy is never replaced or deleted.
 - `--on-conflict overwrite-with-backup` is off and skips the file.
-- Metadata stripping writes `<name>.stripped<ext>` beside the copy. **The unstripped copy stays at the destination.**
+- Metadata stripping makes a second file; it no longer replaces the first.
+- Because of that, `migrate` and `tier` refuse a destination marked `public` or `team` before anything is copied (`SHARED_DESTINATIONS` in `build_policy.py`). Runs with more than one worker never removed metadata at all. Use `curator export-clean` to make cleaned copies. `--no-autostrip` has no effect.
 - Organize, revert, restore, clean export and audit export refuse a name that is taken. Organize no longer moves between drives; use `curator migrate`.
 - An unreadable staging list is kept under a new name. It used to be written over.
 

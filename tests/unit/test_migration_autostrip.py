@@ -444,6 +444,7 @@ class TestAutoStripMetadata:
 # ===========================================================================
 
 
+@pytest.mark.usefixtures("shared_destinations_on")
 class TestApplyAutoStripDispatch:
     """Covers line 830: `self._auto_strip_metadata(move)` inside apply()'s
     per-move loop. The v1.7.92 helper-body tests above call

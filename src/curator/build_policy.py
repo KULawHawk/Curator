@@ -12,6 +12,12 @@ NETWORK_FEATURES: bool = False
 CLAUDE_CONNECTION: bool = False
 """``curator-mcp``. Its answers contain file names and paths."""
 
+SHARED_DESTINATIONS: bool = False
+"""Moving or copying into a source marked ``public`` or ``team``.
+
+Removing metadata makes a second file, so the uncleaned one would be shared too.
+"""
+
 OFF_MESSAGE = "{feature} is off in this build of Curator."
 
 

@@ -86,6 +86,7 @@ from loguru import logger
 from curator.models.audit import AuditEntry
 from curator.models.file import FileEntity
 from curator.models.migration import MigrationJob, MigrationProgress
+from curator import build_policy
 from curator.services import guard, problems
 from curator.services.migration_retry import retry_transient_errors
 from curator.services.retire import RetireError, RetireService, sha256_of
@@ -693,6 +694,7 @@ class MigrationService:
         if on_conflict is not _UNCHANGED:
             self.set_on_conflict_mode(on_conflict)
 
+        self._refuse_shared(plan.dst_source_id)
         report = MigrationReport(plan=plan)
 
         # v1.7.29: T-B07 v1.8 completion. Resolve destination source's
@@ -842,6 +844,17 @@ class MigrationService:
 
         report.completed_at = utcnow_naive()
         return report
+
+    def _refuse_shared(self, source_id: str) -> None:
+        """Stop before anything is copied where other people can see it."""
+        if build_policy.SHARED_DESTINATIONS or self.source_repo is None:
+            return
+        source = self.source_repo.get(source_id)
+        if source is not None and source.share_visibility != "private":
+            raise problems.StepFailed(
+                f"{source_id} is shared ({source.share_visibility}), so nothing was moved. "
+                "Use `curator export-clean` to make cleaned copies there."
+            )
 
     def _auto_strip_metadata(self, move: MigrationMove) -> None:
         """v1.7.29: T-B07 v1.8 completion.
@@ -2105,6 +2118,7 @@ class MigrationService:
                 ``migration_jobs``.
         """
         self._require_jobs_repo("create_job")
+        self._refuse_shared(plan.dst_source_id)
         opts: dict = {} if options is None else dict(options)
 
         job = MigrationJob(
@@ -2227,6 +2241,7 @@ class MigrationService:
         job = self.migration_jobs.get_job(job_id)
         if job is None:
             raise ValueError(f"MigrationJob {job_id} not found")
+        self._refuse_shared(job.dst_source_id)
 
         # v1.4.1: resolve effective retries via three-tier precedence:
         #   1. Explicit kwarg (``max_retries=N``) -> always wins

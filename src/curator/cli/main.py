@@ -3060,7 +3060,8 @@ def migrate_cmd(
     ),
     no_autostrip: bool = typer.Option(
         False, "--no-autostrip",
-        help="v1.7.35: opt out of the v1.7.29 auto-strip behavior for "
+        help="Has no effect in this build: moves into a shared source are "
+             "off. v1.7.35: opt out of the v1.7.29 auto-strip behavior for "
              "migrations to a destination source with share_visibility="
              "'public'. Default (without this flag): when dst is public "
              "and a MetadataStripper is wired, every successfully migrated "

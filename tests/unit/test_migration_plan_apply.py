@@ -370,6 +370,7 @@ class TestPlanDstComputationNone:
 # ===========================================================================
 
 
+@pytest.mark.usefixtures("shared_destinations_on")
 class TestApplyAutoStripBranches:
     def _make_setup_with_public_dst(self, no_autostrip_audit: bool = True):
         # Common setup: source_repo returns a public-share SourceConfig,

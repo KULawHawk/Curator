@@ -2770,7 +2770,7 @@ class SourceAddDialog(QDialog):
         self._cb_share_visibility = QComboBox()
         self._cb_share_visibility.addItem("private (default)", "private")
         self._cb_share_visibility.addItem("team", "team")
-        self._cb_share_visibility.addItem("public (auto-strip on migrate)", "public")
+        self._cb_share_visibility.addItem("public (moves into it are off)", "public")
         self._cb_share_visibility.setToolTip(
             "Controls metadata-stripping behavior on migrations TO this source.\n\n"
             "  - private (default): no auto-strip; legacy behavior\n"
