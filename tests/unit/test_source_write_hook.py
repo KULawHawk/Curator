@@ -149,22 +149,6 @@ class TestLocalWriteOverwrite:
         # Original is untouched.
         assert existing.read_bytes() == b"original"
 
-    def test_existing_file_with_overwrite_replaces(self, tmp_path):
-        existing = tmp_path / "existing.txt"
-        existing.write_bytes(b"original")
-
-        plugin = LocalPlugin()
-        info = plugin.curator_source_write(
-            source_id="local",
-            parent_id=str(tmp_path),
-            name="existing.txt",
-            data=b"new content",
-            overwrite=True,
-        )
-        assert existing.read_bytes() == b"new content"
-        assert info.size == len(b"new content")
-
-
 class TestLocalWriteMtime:
     def test_mtime_is_set_when_provided(self, tmp_path):
         plugin = LocalPlugin()
@@ -212,10 +196,9 @@ class TestLocalWriteAtomicity:
 
     def test_temp_file_cleaned_up_on_exception(self, tmp_path):
         plugin = LocalPlugin()
-        # Patch os.replace to raise — simulates a mid-operation failure
-        # AFTER the tempfile is written but BEFORE rename.
+        # Fail after the private file is written but before it is published.
         with mock.patch(
-            "curator.plugins.core.local_source.os.replace",
+            "curator.services.scratch.rename_no_clobber",
             side_effect=OSError("simulated"),
         ):
             with pytest.raises(OSError, match="simulated"):
@@ -225,9 +208,7 @@ class TestLocalWriteAtomicity:
                     name="failed.txt",
                     data=b"x",
                 )
-        # No .tmp files left behind.
-        leftovers = [p for p in tmp_path.iterdir() if p.name.startswith(".failed")]
-        assert leftovers == []
+        assert list(tmp_path.iterdir()) == []
 
     def test_target_unchanged_on_overwrite_failure(self, tmp_path):
         existing = tmp_path / "preserve.txt"
@@ -398,31 +379,6 @@ class TestGDriveWriteOverwrite:
         # (CreateFile is also called for the existence-check path? No;
         # only for the actual upload, which we never reached.)
         assert client.created == []
-
-    def test_existing_with_overwrite_trashes_old_and_creates_new(self):
-        client = _FakeDriveClient(
-            existing_files_in_folder=[
-                {"id": "old1", "title": "report.pdf", "folder": "folderA"},
-            ],
-        )
-        plugin = GDrivePlugin()
-        plugin.set_drive_client("gdrive:test", client)
-
-        info = plugin.curator_source_write(
-            source_id="gdrive:test",
-            parent_id="folderA",
-            name="report.pdf",
-            data=b"replacement",
-            overwrite=True,
-        )
-        assert info is not None
-        # Two CreateFile calls: one to fetch the old (for trashing),
-        # one to create the new.
-        assert len(client.created) == 2
-        # First one was the trash target; second was the new file.
-        assert client.created[0].get("id") == "old1"
-        assert client.created[1]["title"] == "report.pdf"
-
 
 class TestGDriveWriteFailure:
     def test_upload_failure_raises_runtime_error(self):

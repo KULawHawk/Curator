@@ -25,6 +25,8 @@ from curator.services.cleanup import (
 from curator.services.fuzzy_index import FuzzyIndexUnavailableError
 from curator.services.safety import SafetyLevel, SafetyReport, SafetyService
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 def _svc(audit=None, file_repo=None, *, safety=None) -> CleanupService:
     if safety is None:
@@ -249,23 +251,23 @@ class TestFindDuplicatesQueryFailure:
 
 
 class TestFindDuplicatesNullHashSkip:
-    def test_files_with_null_xxhash_skipped(self):
-        """Line 559: defensive skip for candidates with xxhash3_128=None."""
+    def test_files_with_null_sha256_skipped(self):
+        """Line 559: defensive skip for candidates with sha256=None."""
         from curator.models import FileEntity
         from curator._compat.datetime import utcnow_naive
 
         # Two candidates with same hash + one with None hash
         f1 = FileEntity(
             source_id="local", source_path="/a", size=1, mtime=utcnow_naive(),
-            xxhash3_128="aa",
+            sha256="aa",
         )
         f2 = FileEntity(
             source_id="local", source_path="/b", size=1, mtime=utcnow_naive(),
-            xxhash3_128="aa",
+            sha256="aa",
         )
         f3 = FileEntity(
             source_id="local", source_path="/c", size=1, mtime=utcnow_naive(),
-            xxhash3_128=None,
+            sha256=None,
         )
         file_repo = MagicMock()
         file_repo.query.return_value = [f1, f2, f3]
@@ -443,11 +445,9 @@ class TestApplySafetyException:
 
 class TestDeleteOneEmptyDirJunkUnlinkFailure:
     def test_empty_dir_junk_unlink_oserror_swallowed(self, tmp_path):
-        """Lines 925-926: junk_path.unlink() OSError in EMPTY_DIR branch
-        is swallowed (best-effort); rmdir below may still succeed."""
+        """Junk listed at scan time may be gone by now; that is fine."""
         d = tmp_path / "empty_with_thumbs"
         d.mkdir()
-        # Don't create the junk file -> unlink will raise FileNotFoundError
         svc = _svc()
         report = CleanupReport(kind=CleanupKind.EMPTY_DIR, root=str(tmp_path))
         report.findings.append(CleanupFinding(
@@ -455,15 +455,14 @@ class TestDeleteOneEmptyDirJunkUnlinkFailure:
             details={"system_junk_present": ["Thumbs.db"]},  # doesn't exist
         ))
         out = svc.apply(report)
-        # The dir was successfully removed (rmdir succeeded since it WAS empty)
         assert out.results[0].outcome == ApplyOutcome.DELETED
         assert not d.exists()
 
 
 class TestDeleteOneBrokenSymlink:
     def test_broken_symlink_branch(self, tmp_path):
-        """Line 930: BROKEN_SYMLINK branch unlinks the target."""
-        # Use a regular file as a "fake symlink" — _delete_one just unlinks it
+        """BROKEN_SYMLINK goes to the door like everything else."""
+        # A regular file stands in for the link
         target = tmp_path / "fake_link"
         target.write_text("link-data")
 
@@ -473,64 +472,6 @@ class TestDeleteOneBrokenSymlink:
             path=str(target), kind=CleanupKind.BROKEN_SYMLINK, size=0, details={},
         ))
         out = svc.apply(report)
-        assert out.results[0].outcome == ApplyOutcome.DELETED
-        assert not target.exists()
-
-
-class TestDeleteOneSendToTrashSuccess:
-    def test_send2trash_success_returns_without_unlink(self, tmp_path, monkeypatch):
-        """Line 942: send2trash succeeds -> early return, no unlink call."""
-        target = tmp_path / "trash_me.tmp"
-        target.write_text("junk")
-
-        import sys
-        import types
-        fake_mod = types.ModuleType("curator._vendored.send2trash")
-        trashed = []
-
-        def _success(p):
-            trashed.append(p)
-            # Simulate trash: just delete the file
-            Path(p).unlink()
-
-        fake_mod.send2trash = _success
-        monkeypatch.setitem(sys.modules, "curator._vendored.send2trash", fake_mod)
-
-        svc = _svc()
-        report = CleanupReport(kind=CleanupKind.JUNK_FILE, root=str(tmp_path))
-        report.findings.append(CleanupFinding(
-            path=str(target), kind=CleanupKind.JUNK_FILE, size=4, details={},
-        ))
-        out = svc.apply(report, use_trash=True)
-        assert out.results[0].outcome == ApplyOutcome.DELETED
-        assert trashed == [str(target)]
-        assert not target.exists()
-
-
-class TestDeleteOneSendToTrashFailureFallback:
-    def test_send2trash_failure_falls_back_to_unlink(self, tmp_path, monkeypatch):
-        """Lines 939-944: send2trash raises -> fallback to Path.unlink."""
-        target = tmp_path / "junk.tmp"
-        target.write_text("junk")
-
-        # Inject a fake send2trash that raises
-        import sys
-        import types
-        fake_mod = types.ModuleType("curator._vendored.send2trash")
-
-        def _boom(_p):
-            raise RuntimeError("trash unavailable")
-
-        fake_mod.send2trash = _boom
-        monkeypatch.setitem(sys.modules, "curator._vendored.send2trash", fake_mod)
-
-        svc = _svc()
-        report = CleanupReport(kind=CleanupKind.JUNK_FILE, root=str(tmp_path))
-        report.findings.append(CleanupFinding(
-            path=str(target), kind=CleanupKind.JUNK_FILE, size=4, details={},
-        ))
-        out = svc.apply(report, use_trash=True)
-        # send2trash threw -> fallback to unlink -> DELETED
         assert out.results[0].outcome == ApplyOutcome.DELETED
         assert not target.exists()
 
@@ -573,6 +514,8 @@ class TestMarkIndexDeletedDuplicateNotFound:
         debug log fires (we just need to exercise the branch)."""
         target = tmp_path / "dup.txt"
         target.write_text("x")
+        kept = tmp_path / "kept.txt"
+        kept.write_text("x")
 
         file_repo = MagicMock()
         file_repo.find_by_path.return_value = None  # not in index
@@ -582,9 +525,9 @@ class TestMarkIndexDeletedDuplicateNotFound:
         report = CleanupReport(kind=CleanupKind.DUPLICATE_FILE, root=str(tmp_path))
         report.findings.append(CleanupFinding(
             path=str(target), kind=CleanupKind.DUPLICATE_FILE, size=1,
-            details={"source_id": "local"},
+            details={"source_id": "local", "kept_path": str(kept)},
         ))
-        out = svc.apply(report, use_trash=False)
+        out = svc.apply(report)
         # Delete succeeded; _mark_index_deleted hit line 999 (debug log)
         assert out.results[0].outcome == ApplyOutcome.DELETED
         file_repo.find_by_path.assert_called()

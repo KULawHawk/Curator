@@ -277,27 +277,18 @@ options unless explicitly overridden.
   `SKIPPED_COLLISION`.
 * `fail` — abort the migration on the first collision; outcome
   `FAILED_DUE_TO_CONFLICT`; CLI exits with code 1.
-* `overwrite-with-backup` — atomically rename existing dst to
-  `<name>.curator-backup-<UTC-iso8601><ext>` (same FS), then proceed;
-  outcome `MOVED_OVERWROTE_WITH_BACKUP`.
+* `overwrite-with-backup` — no longer available; skips the file and
+  records why.
 * `rename-with-suffix` — migrate to `<name>.curator-N<ext>` (lowest
   free `N` in `[1, 9999]`); outcome `MOVED_RENAMED_WITH_SUFFIX`.
 
 Every resolution emits a `migration.conflict_resolved` audit event
-with mode-specific details (backup_path, suffix_n, original_dst,
-etc.). Cross-source migrations support `skip` + `fail` fully;
-`overwrite-with-backup` and `rename-with-suffix` degrade to skip with
-a warning + audit (the source-plugin contract lacks an atomic-rename
-hook; revisit in Phase 4 if the hookspec is expanded).
+with mode-specific details (suffix_n, original_dst, etc.).
 
 ```powershell
 # Cross-source migration with retry budget tuned for a slow gdrive day
 curator migrate local "C:/Music" /Music --apply \
     --dst-source-id gdrive:jake@example.com --max-retries 5
-
-# Local→local migration where existing dst files should be backed up, not skipped
-curator migrate local "C:/Music" "D:/Music" --apply \
-    --on-conflict overwrite-with-backup
 
 # Strict mode — abort the whole job on the first dst collision
 curator migrate local "C:/Music" "D:/Music" --apply --on-conflict fail

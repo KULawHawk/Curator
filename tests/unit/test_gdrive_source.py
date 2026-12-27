@@ -32,6 +32,8 @@ from curator.plugins.core.gdrive_source import (
     _pydrive2_available,
 )
 
+pytestmark = pytest.mark.usefixtures("network_on")
+
 
 # ---------------------------------------------------------------------------
 # Static contract
@@ -331,39 +333,16 @@ class TestStat:
 
 
 class TestDelete:
-    def test_to_trash_calls_trash(self):
-        files = {
-            "f1": {"id": "f1", "title": "x.txt", "mimeType": "text/plain"},
-        }
-        client = _FakeDriveClient(files, {})
+    @pytest.mark.parametrize("to_trash", [True, False])
+    def test_always_refused_without_touching_drive(self, to_trash):
         plugin = Plugin()
-        plugin.set_drive_client("gdrive:del_test", client)
+        client = mock.MagicMock()
+        plugin.set_drive_client("gdrive:d", client)
+        assert plugin.curator_source_delete("gdrive:d", "f1", to_trash) is False
+        assert client.mock_calls == []
 
-        # Patch CreateFile to return a tracked obj.
-        tracked = _fake_drive_file(files["f1"])
-        client.CreateFile = lambda ref: tracked
-
-        result = plugin.curator_source_delete(
-            source_id="gdrive:del_test", file_id="f1", to_trash=True,
-        )
-        assert result is True
-        assert tracked._trashed is True
-        assert tracked._deleted is False
-
-    def test_permanent_delete_calls_delete(self):
-        client = _FakeDriveClient({}, {})
-        tracked = _fake_drive_file({"id": "f1", "title": "x", "mimeType": "text/plain"})
-        client.CreateFile = lambda ref: tracked
-
-        plugin = Plugin()
-        plugin.set_drive_client("gdrive:permadel", client)
-
-        result = plugin.curator_source_delete(
-            source_id="gdrive:permadel", file_id="f1", to_trash=False,
-        )
-        assert result is True
-        assert tracked._deleted is True
-        assert tracked._trashed is False
+    def test_returns_none_for_non_owned_source(self):
+        assert Plugin().curator_source_delete("local", "x", True) is None
 
 
 class TestReadBytes:

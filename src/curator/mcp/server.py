@@ -30,6 +30,8 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
+from curator import build_policy
+
 if TYPE_CHECKING:
     from mcp.server.fastmcp import FastMCP
 
@@ -146,6 +148,13 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+
+    if not build_policy.CLAUDE_CONNECTION:
+        print(
+            build_policy.OFF_MESSAGE.format(feature="The Claude connection"),
+            file=sys.stderr,  # stdout belongs to the protocol
+        )
+        return 3
 
     # Build the runtime via the same path the CLI uses. This shares
     # the user's DB at the user's config path; no MCP-specific runtime

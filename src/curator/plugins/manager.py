@@ -20,6 +20,7 @@ import pluggy
 from loguru import logger
 
 from curator.plugins import hookspecs
+from curator.services import problems
 
 _pm: Optional[pluggy.PluginManager] = None
 _pm_lock = threading.Lock()
@@ -70,10 +71,10 @@ def _create_plugin_manager() -> pluggy.PluginManager:
                 "Loaded {n} external Curator plugin(s) via entry points",
                 n=loaded,
             )
-    except Exception as e:  # pragma: no cover — defensive
+    except Exception as e:  # noqa: BLE001
         # Entry-point discovery failures should never crash startup;
         # log and continue with core plugins only.
-        logger.warning("Entry-point plugin discovery failed: {err}", err=e)
+        problems.note("a plugin did not load, so its checks did not run", where="entry points", error=e)
 
     # Plugin lifecycle: fire one-shot init hook so plugins that need
     # pm access can save the reference (v1.1.2+).
@@ -88,11 +89,6 @@ def _create_plugin_manager() -> pluggy.PluginManager:
         # Pluggy may aggregate per-plugin failures into a single
         # exception; this catch is insurance. The per-plugin log lines
         # written by pluggy itself give specifics.
-        logger.warning(
-            "curator_plugin_init: at least one plugin's init hookimpl "
-            "raised; check earlier log lines for the specific plugin. "
-            "Misbehaving plugin remains registered but may behave "
-            "oddly in subsequent hookimpls. Cause: {err}", err=e,
-        )
+        problems.note("a plugin did not load, so its checks did not run", where="plugin start-up", error=e)
 
     return pm

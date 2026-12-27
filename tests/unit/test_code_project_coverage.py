@@ -38,11 +38,9 @@ from curator.services.code_project import (
 # ---------------------------------------------------------------------------
 
 
-def test_is_project_root_swallows_oserror_on_marker_check(
+def test_is_project_root_raises_when_it_cannot_look(
     tmp_path, monkeypatch,
 ):
-    # Lines 201-202: `(p / marker).is_dir()` raises OSError → continue
-    # → try next marker → return None.
     proj = tmp_path / "proj"
     proj.mkdir()
     orig_is_dir = Path.is_dir
@@ -54,8 +52,8 @@ def test_is_project_root_swallows_oserror_on_marker_check(
     monkeypatch.setattr(Path, "is_dir", selective_is_dir)
 
     svc = CodeProjectService()
-    # All 5 markers raise → return None (no VCS detected).
-    assert svc.is_project_root(proj) is None
+    with pytest.raises(OSError):  # an error is not "no project here"
+        svc.is_project_root(proj)
 
 
 # ---------------------------------------------------------------------------

@@ -32,6 +32,8 @@ from curator.services.musicbrainz import (
     _musicbrainzngs_available,
 )
 
+pytestmark = pytest.mark.usefixtures("network_on")
+
 
 # ===========================================================================
 # _normalize_filename_separators

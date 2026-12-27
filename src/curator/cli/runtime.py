@@ -43,6 +43,9 @@ from curator.services import (
 from curator.services.forecast import ForecastService
 from curator.services.pii_scanner import PIIScanner
 from curator.services.metadata_stripper import MetadataStripper
+from curator.services import guard
+from curator.services.override import OverrideService
+from curator.services.retire import RetireService
 from curator.services.tier import TierService
 from curator.storage import CuratorDB
 from curator.storage.repositories import (
@@ -100,6 +103,7 @@ class CuratorRuntime:
     photo: PhotoService
     document: DocumentService
     cleanup: CleanupService
+    override: OverrideService
     migration: MigrationService
     forecast: ForecastService
     pii_scanner: PIIScanner
@@ -119,6 +123,10 @@ def build_runtime(
     json_output: bool = False,
     no_color: bool = False,
     verbosity: int = 0,
+    guard_dir: str | Path | None = None,
+    hash_pdf: bool = False,
+    roots_file: str | Path | None = None,
+    hash_roots_file: str | Path | None = None,
 ) -> CuratorRuntime:
     """Construct a fully-wired :class:`CuratorRuntime`.
 
@@ -129,11 +137,22 @@ def build_runtime(
         json_output: machine-readable command output mode.
         no_color: disable Rich color codes.
         verbosity: 0 = INFO, 1+ = DEBUG, -1 (quiet) = WARNING.
+        guard_dir: folder with the two private guard files. If None, the
+                CURATOR_GUARD_DIR environment variable. No other default.
+        hash_pdf: allow PDFs to be opened in this run.
+        roots_file: list of folders and files that may be listed. If None,
+                CURATOR_ROOTS_FILE.
+        hash_roots_file: list of those that may also be opened. If None,
+                CURATOR_HASH_ROOTS_FILE.
     """
     if config is None:
         config = Config.load()
 
     _configure_logging(config, verbosity=verbosity)
+    guard.set_up(
+        guard_dir, pdf_allowed=hash_pdf,
+        roots_file=roots_file, hash_roots_file=hash_roots_file,
+    )
 
     db_path = Path(db_path_override) if db_path_override else config.db_path
     db = CuratorDB(db_path)
@@ -185,6 +204,9 @@ def build_runtime(
     local_plugin = pm.get_plugin("curator.core.local_source")
     if local_plugin is not None and hasattr(local_plugin, "set_source_repo"):
         local_plugin.set_source_repo(source_repo)
+    retire = RetireService.from_config(config)
+    if local_plugin is not None and hasattr(local_plugin, "set_retire"):
+        local_plugin.set_retire(retire)
 
     # Services
     audit = AuditService(audit_repo)
@@ -199,7 +221,9 @@ def build_runtime(
 
     lineage = LineageService(pm, file_repo, lineage_repo, fuzzy_index=fuzzy_index)
     bundle = BundleService(pm, bundle_repo, file_repo)
-    trash = TrashService(pm, file_repo, trash_repo, bundle_repo, audit_repo)
+    trash = TrashService(
+        pm, file_repo, trash_repo, bundle_repo, audit_repo, retire=retire,
+    )
     scan = ScanService(
         pm, file_repo, source_repo, job_repo,
         hash_pipeline, classification, lineage, audit,
@@ -215,7 +239,10 @@ def build_runtime(
         music=music, photo=photo, document=document, code=code,
         audit=audit_repo,
     )
-    cleanup = CleanupService(safety, audit=audit_repo, file_repo=file_repo)
+    cleanup = CleanupService(
+        safety, audit=audit_repo, file_repo=file_repo, retire=retire,
+    )
+    override = OverrideService(cleanup, retire, config.get("override") or {})
     # v1.1.0a1: Migration tool (Tracer Phase 1).
     # v1.1.0a2: Phase 2 Session A -- pass migration_job_repo for create_job/run_job.
     # v1.1.0a3: Phase 2 Session B -- pass pm for cross-source via curator_source_write hook.
@@ -231,6 +258,7 @@ def build_runtime(
         # has share_visibility='public'.
         source_repo=source_repo,
         metadata_stripper=metadata_stripper,
+        retire=retire,
     )
     forecast = ForecastService(db)
     pii_scanner = PIIScanner()
@@ -262,6 +290,7 @@ def build_runtime(
         photo=photo,
         document=document,
         cleanup=cleanup,
+        override=override,
         migration=migration,
         forecast=forecast,
         pii_scanner=pii_scanner,

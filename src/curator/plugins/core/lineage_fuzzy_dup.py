@@ -71,7 +71,7 @@ class Plugin:
 
         # If they're exact duplicates, the lineage_hash_dup plugin owns
         # the edge — we don't emit a redundant NEAR_DUPLICATE.
-        if file_a.xxhash3_128 and file_b.xxhash3_128 and file_a.xxhash3_128 == file_b.xxhash3_128:
+        if file_a.sha256 and file_a.sha256 == file_b.sha256:
             return None
 
         try:

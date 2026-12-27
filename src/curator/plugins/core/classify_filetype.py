@@ -19,6 +19,7 @@ from pathlib import Path
 from curator.models.file import FileEntity
 from curator.models.results import FileClassification
 from curator.plugins.hookspecs import hookimpl
+from curator.services import guard
 
 
 CLASSIFIER_NAME = "curator.core.classify_filetype"
@@ -47,6 +48,7 @@ class Plugin:
             return None
 
         try:
+            guard.current().require(path)
             kind = filetype.guess(str(path))
         except Exception:
             return None

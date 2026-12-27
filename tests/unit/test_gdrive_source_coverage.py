@@ -49,6 +49,8 @@ from curator.plugins.core.gdrive_source import (
     _pydrive2_available,
 )
 
+pytestmark = pytest.mark.usefixtures("network_on")
+
 
 # ---------------------------------------------------------------------------
 # Helpers: fake PyDrive2 module injection
@@ -275,11 +277,6 @@ class TestHookShortCircuitsOnNoneClient:
     def test_read_bytes_returns_none_when_client_is_none(self, plugin_no_config):
         assert plugin_no_config.curator_source_read_bytes(
             "gdrive:x", "f", 0, 10,
-        ) is None
-
-    def test_delete_returns_none_when_client_is_none(self, plugin_no_config):
-        assert plugin_no_config.curator_source_delete(
-            "gdrive:x", "f", to_trash=True,
         ) is None
 
     def test_rename_returns_none_when_client_is_none(self, plugin_no_config):
@@ -511,37 +508,6 @@ class TestRenameBranches:
         assert result is not None
         assert target.uploaded is True
 
-    def test_overwrite_true_trashes_colliders(self):
-        target_md = {
-            "id": "f1",
-            "title": "old.txt",
-            "mimeType": "text/plain",
-            "fileSize": "5",
-            "modifiedDate": "2026-01-15T00:00:00Z",
-            "parents": [{"id": "parent_folder"}],
-        }
-        target = _FakeRenameDriveFile(target_md)
-        collider = MagicMock()
-        collider.get.side_effect = lambda k, default=None: (
-            "collider_id" if k == "id" else default
-        )
-        # Track Trash calls on the collider
-        trashed = []
-        collider.Trash.side_effect = lambda: trashed.append(True)
-
-        drive = MagicMock()
-        drive.CreateFile.return_value = target
-        drive.ListFile.return_value.GetList.return_value = [collider]
-
-        plugin = Plugin()
-        plugin.set_drive_client("gdrive:rename_ow", drive)
-        result = plugin.curator_source_rename(
-            "gdrive:rename_ow", "f1", "newname", overwrite=True,
-        )
-        assert result is not None
-        assert trashed == [True]
-        assert target.uploaded is True
-
     def test_overwrite_true_skips_self_in_sibling_trash_loop(self):
         """When the sibling-with-matching-title is the target file
         itself, the trash loop's ``if s.get('id') != file_id`` is False
@@ -577,35 +543,6 @@ class TestRenameBranches:
         assert result is not None
         # Self was NOT trashed (loop guard kept it)
         assert trashed == []
-        assert target.uploaded is True
-
-    def test_overwrite_true_collider_trash_failure_logged_and_continues(self):
-        target_md = {
-            "id": "f1",
-            "title": "old.txt",
-            "mimeType": "text/plain",
-            "fileSize": "5",
-            "modifiedDate": "2026-01-15T00:00:00Z",
-            "parents": [{"id": "parent_folder"}],
-        }
-        target = _FakeRenameDriveFile(target_md)
-        collider = MagicMock()
-        collider.get.side_effect = lambda k, default=None: (
-            "collider_id" if k == "id" else default
-        )
-        collider.Trash.side_effect = RuntimeError("trash refused")
-
-        drive = MagicMock()
-        drive.CreateFile.return_value = target
-        drive.ListFile.return_value.GetList.return_value = [collider]
-
-        plugin = Plugin()
-        plugin.set_drive_client("gdrive:rename_trashfail", drive)
-        result = plugin.curator_source_rename(
-            "gdrive:rename_trashfail", "f1", "newname", overwrite=True,
-        )
-        # Trash threw but was caught; rename still proceeds
-        assert result is not None
         assert target.uploaded is True
 
     def test_overwrite_true_sibling_query_failure_logs_and_continues(self):
@@ -686,49 +623,6 @@ class TestWriteFailurePaths:
             data=b"hello",
             overwrite=False,
         )
-        assert result is not None
-        new_file.Upload.assert_called_once()
-
-    def test_overwrite_true_trash_existing_failure_logs_and_continues(self):
-        """When overwrite=True and trashing an existing collider fails,
-        the warning is logged and the upload proceeds."""
-        new_md = {
-            "id": "new_id",
-            "title": "x.txt",
-            "mimeType": "text/plain",
-            "fileSize": "5",
-            "modifiedDate": "2026-01-15T00:00:00Z",
-        }
-        new_file = MagicMock()
-        new_file.__getitem__.side_effect = new_md.__getitem__
-        new_file.get.side_effect = lambda k, default=None: new_md.get(k, default)
-
-        existing_collider = {"id": "old_id"}
-
-        # CreateFile is called twice: once for the existing collider
-        # (must support .Trash) and once for the new upload.
-        existing_obj = MagicMock()
-        existing_obj.Trash.side_effect = RuntimeError("trash denied")
-
-        def _create_file(ref):
-            if ref.get("id") == "old_id":
-                return existing_obj
-            return new_file
-
-        drive = MagicMock()
-        drive.ListFile.return_value.GetList.return_value = [existing_collider]
-        drive.CreateFile.side_effect = _create_file
-
-        plugin = Plugin()
-        plugin.set_drive_client("gdrive:write_trash_fail", drive)
-        result = plugin.curator_source_write(
-            source_id="gdrive:write_trash_fail",
-            parent_id="parent_folder_id",
-            name="x.txt",
-            data=b"hello",
-            overwrite=True,
-        )
-        # Trash threw but was caught; new file uploaded
         assert result is not None
         new_file.Upload.assert_called_once()
 

@@ -36,19 +36,10 @@ Third-party libraries bundled directly into Curator (no external pip dependency)
 ```
 _vendored/__init__.py                       Subpackage marker
 _vendored/LICENSE-PPDEEP.txt                BSD license for ppdeep (required by terms)
-_vendored/LICENSE-SEND2TRASH.txt            BSD license for send2trash (required by terms)
 _vendored/ppdeep/__init__.py                (8 KB)  Pure-Python ssdeep fuzzy hash implementation
-_vendored/send2trash/__init__.py            (2 KB)  Cross-platform send2trash entry point
-_vendored/send2trash/exceptions.py          send2trash error types
-_vendored/send2trash/util.py                Shared helpers
-_vendored/send2trash/mac/__init__.py        (3 KB)  macOS Finder-based trash impl
-_vendored/send2trash/plat_freedesktop.py    (5 KB)  Linux XDG-trash spec impl
-_vendored/send2trash/win/__init__.py        Windows trash entry point
-_vendored/send2trash/win/legacy.py          (7 KB)  Pre-Vista shell API path
-_vendored/send2trash/win/recycle_bin.py     (9 KB)  Modern IFileOperation API path
 ```
 
-**Why this matters:** `send2trash` powers `curator trash` (sends files to OS Recycle Bin reversibly). `ppdeep` powers the `lineage_fuzzy_dup` plugin's NEAR_DUPLICATE detection. Both are bundled so users don't need extra pip installs. The LICENSE-*.txt files are required by both libraries' BSD licenses.
+**Why this matters:** `ppdeep` powers the `lineage_fuzzy_dup` plugin's NEAR_DUPLICATE detection. It is bundled so users don't need an extra pip install. The LICENSE-*.txt files are required by both libraries' BSD licenses.
 
 ---
 
@@ -220,7 +211,7 @@ services/organize.py             OrganizeService — plan/stage/revert smart dri
 services/photo.py                PhotoService — Pillow/piexif EXIF + destination paths
 services/safety.py               SafetyService — refuses risky organize targets (system paths etc.)
 services/scan.py                 ScanService — THE central orchestrator (enumerate → hash → classify → lineage → persist)
-services/trash.py                TrashService — dual-trash (OS Recycle Bin + registry) with restore
+services/trash.py                TrashService — holding folder + registry
 services/watch.py                WatchService — filesystem event monitor (Phase Beta)
 ```
 
@@ -460,7 +451,7 @@ Curator/ECOSYSTEM_DESIGN.md         (37 KB)    Where Curator fits in the Ad Astr
 
 | Tier / Category | Files | Notes |
 |---|---:|---|
-| Vendored libraries | 12 | send2trash + ppdeep + LICENSE files |
+| Vendored libraries | 3 | ppdeep + LICENSE file |
 | Config | 2 | Config dataclass + defaults |
 | Models | 12 | Pydantic dataclasses |
 | Storage primitives | 6 | DB + 2 migrations + schema_v1.sql |

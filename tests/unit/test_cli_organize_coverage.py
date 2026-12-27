@@ -38,6 +38,8 @@ from curator.services.organize import (
 )
 from curator.services.safety import SafetyConcern
 
+pytestmark = pytest.mark.usefixtures("network_on")
+
 
 @pytest.fixture
 def runner():

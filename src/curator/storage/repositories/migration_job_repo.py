@@ -261,12 +261,10 @@ class MigrationJobRepository:
             # BEGIN IMMEDIATE acquires the reserved lock before any other
             # writer. Without this, two readers could both SELECT the
             # same row, then race on UPDATE; this avoids that.
-            try:
+            # An error here (the index stayed locked) must stop this worker:
+            # without the lock, two workers could take the same file.
+            if not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")
-            except Exception:
-                # Already in a transaction (test harness or nested usage);
-                # carry on. The outer transaction provides isolation.
-                pass
 
             cursor = conn.execute(
                 """

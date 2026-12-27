@@ -35,6 +35,7 @@ class CachedHash:
     md5: str | None
     fuzzy_hash: str | None
     computed_at: datetime
+    sha256: str | None = None
 
 
 class HashCacheRepository:
@@ -54,12 +55,13 @@ class HashCacheRepository:
                 """
                 INSERT OR REPLACE INTO hash_cache (
                     source_id, source_path, mtime, size,
-                    xxhash3_128, md5, fuzzy_hash, computed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    xxhash3_128, md5, fuzzy_hash, computed_at, sha256
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     entry.source_id, entry.source_path, entry.mtime, entry.size,
                     entry.xxhash3_128, entry.md5, entry.fuzzy_hash, entry.computed_at,
+                    entry.sha256,
                 ),
             )
 
@@ -78,6 +80,7 @@ class HashCacheRepository:
                 md5=file.md5,
                 fuzzy_hash=file.fuzzy_hash,
                 computed_at=utcnow_naive(),
+                sha256=file.sha256,
             )
         )
 
@@ -151,4 +154,5 @@ class HashCacheRepository:
             md5=row["md5"],
             fuzzy_hash=row["fuzzy_hash"],
             computed_at=row["computed_at"],
+            sha256=row["sha256"],
         )

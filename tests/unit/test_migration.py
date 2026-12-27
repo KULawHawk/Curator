@@ -50,6 +50,8 @@ from curator.services.migration import (
 )
 from curator.services.safety import SafetyLevel
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures

@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Iterable
 
 from loguru import logger
+from curator.services import guard, problems
 
 
 # ---------------------------------------------------------------------------
@@ -195,11 +196,8 @@ class CodeProjectService:
         if not p.is_dir():
             return None
         for marker in VCS_MARKERS:
-            try:
-                if (p / marker).is_dir():
-                    return marker.lstrip(".")
-            except OSError:
-                continue
+            if (p / marker).is_dir():
+                return marker.lstrip(".")
         return None
 
     def find_projects(self, root: str | Path) -> list[CodeProject]:
@@ -218,6 +216,7 @@ class CodeProjectService:
         if not root_path.is_dir():
             return []
 
+        guard.current().refuse(root_path, is_dir=True)
         projects: list[CodeProject] = []
         # Walk manually so we can prune at project boundaries.
         # Stack is (path, depth) for diagnostics; depth is informational.
@@ -226,7 +225,8 @@ class CodeProjectService:
             current = stack.pop()
             try:
                 vcs = self.is_project_root(current)
-            except OSError:
+            except OSError as e:
+                problems.unless_gone(problems.FOLDER, current, e)
                 continue
 
             if vcs is not None:
@@ -240,16 +240,14 @@ class CodeProjectService:
                         n=project.file_count,
                     )
                 except OSError as e:
-                    logger.debug(
-                        "find_projects: analyze failed for {p}: {e}",
-                        p=current, e=e,
-                    )
+                    problems.unless_gone(problems.FOLDER, current, e)
                 continue
 
             # Not a project -- descend into subdirs.
             try:
-                children = list(current.iterdir())
-            except OSError:
+                children = guard.current().children(current)
+            except OSError as e:
+                problems.unless_gone(problems.FOLDER, current, e)
                 continue
             for child in children:
                 if not child.is_dir():
@@ -293,7 +291,8 @@ class CodeProjectService:
             file_count += 1
             try:
                 stat = path.stat()
-            except OSError:
+            except OSError as e:
+                problems.unless_gone(problems.DETAILS, path, e)
                 continue
             total_size += stat.st_size
             if latest_mtime is None or stat.st_mtime > latest_mtime:
@@ -341,8 +340,9 @@ class CodeProjectService:
         while stack:
             current = stack.pop()
             try:
-                children = list(current.iterdir())
-            except OSError:
+                children = guard.current().children(current)
+            except OSError as e:
+                problems.unless_gone(problems.FOLDER, current, e)
                 continue
             for child in children:
                 try:
@@ -352,8 +352,8 @@ class CodeProjectService:
                         stack.append(child)
                     elif child.is_file():
                         yield child
-                except OSError:
-                    continue
+                except OSError as e:
+                    problems.unless_gone(problems.DETAILS, child, e)
 
     @staticmethod
     def _pick_primary_language(counter: Counter) -> str:

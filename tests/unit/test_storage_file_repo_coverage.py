@@ -96,6 +96,14 @@ class TestFindByHashVariants:
         with_deleted = repos.files.find_by_md5("dead", include_deleted=True)
         assert {r.curator_id for r in with_deleted} == {a.curator_id, b.curator_id}
 
+    def test_find_by_sha256_include_deleted(self, repos, local_source):
+        a = _mk_file(repos, "/s_a", sha256="beef")
+        b = _mk_file(repos, "/s_b", sha256="beef")
+        repos.files.mark_deleted(b.curator_id)
+        assert {r.curator_id for r in repos.files.find_by_sha256("beef")} == {a.curator_id}
+        both = repos.files.find_by_sha256("beef", include_deleted=True)
+        assert {r.curator_id for r in both} == {a.curator_id, b.curator_id}
+
     def test_find_by_fuzzy_hash(self, repos, local_source):
         a = _mk_file(repos, "/fz1", fuzzy_hash="fz")
         _ = _mk_file(repos, "/fz2", fuzzy_hash="fy")

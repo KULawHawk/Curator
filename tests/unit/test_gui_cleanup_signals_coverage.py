@@ -138,12 +138,10 @@ class TestGroupApplyWorker:
         report = MagicMock(findings=[1, 2, 3])
         worker = GroupApplyWorker(
             runtime=runtime, report=report,
-            use_trash=True, bridge=bridge,
+            bridge=bridge,
         )
         worker.run()
-        runtime.cleanup.apply.assert_called_once_with(
-            report, use_trash=True,
-        )
+        runtime.cleanup.apply.assert_called_once_with(report)
         assert ("started", 3) in events
         assert ("completed", {"apply_report": "ok"}) in events
 
@@ -162,7 +160,7 @@ class TestGroupApplyWorker:
         report = MagicMock(findings=[1])
         worker = GroupApplyWorker(
             runtime=runtime, report=report,
-            use_trash=False, bridge=bridge,
+            bridge=bridge,
         )
         worker.run()
         assert events[0] == ("started", 1)
@@ -305,7 +303,7 @@ class TestCleanupApplyWorker:
         runtime.cleanup.apply.return_value = {"ok": True}
         report = MagicMock(findings=[1, 2])
         worker = CleanupApplyWorker(
-            runtime=runtime, report=report, use_trash=True, bridge=bridge,
+            runtime=runtime, report=report, bridge=bridge,
         )
         worker.run()
         assert events == [("started", 2), ("completed", {"ok": True})]
@@ -322,7 +320,7 @@ class TestCleanupApplyWorker:
         runtime.cleanup.apply.side_effect = RuntimeError("apply boom")
         worker = CleanupApplyWorker(
             runtime=runtime, report=MagicMock(findings=[]),
-            use_trash=False, bridge=bridge,
+            bridge=bridge,
         )
         worker.run()
         assert events[-1][0] == "failed"

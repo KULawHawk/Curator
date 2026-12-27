@@ -42,11 +42,13 @@ class FileQuery:
     max_size: int | None = None
 
     # Hash presence
+    has_sha256: bool = False
     has_xxhash: bool = False
     has_md5: bool = False
     has_fuzzy_hash: bool = False
 
     # Specific hash matching (for finding a file by content)
+    sha256: str | None = None
     xxhash3_128: str | None = None
     md5: str | None = None
     fuzzy_hash: str | None = None
@@ -104,6 +106,8 @@ class FileQuery:
             clauses.append("size <= ?")
             params.append(self.max_size)
 
+        if self.has_sha256:
+            clauses.append("sha256 IS NOT NULL")
         if self.has_xxhash:
             clauses.append("xxhash3_128 IS NOT NULL")
         if self.has_md5:
@@ -111,6 +115,9 @@ class FileQuery:
         if self.has_fuzzy_hash:
             clauses.append("fuzzy_hash IS NOT NULL")
 
+        if self.sha256 is not None:
+            clauses.append("sha256 = ?")
+            params.append(self.sha256)
         if self.xxhash3_128 is not None:
             clauses.append("xxhash3_128 = ?")
             params.append(self.xxhash3_128)

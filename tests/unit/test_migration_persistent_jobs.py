@@ -64,6 +64,8 @@ from tests.unit.test_migration_persistent_progress import (
     _setup_pm_for_transfer,
 )
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ===========================================================================
 # StubMigrationJobRepository
@@ -694,28 +696,6 @@ class TestExecuteOnePersistentSameSource:
                 progress, verify_hash=False, source_id="local",
             )
 
-    def test_collision_overwrite_with_backup_mode(self, tmp_path):
-        src = tmp_path / "src.txt"
-        src.write_bytes(b"new data")
-        dst = tmp_path / "dst.txt"
-        dst.write_bytes(b"existing")
-        entity = FileEntity(
-            source_id="local", source_path=str(src),
-            size=src.stat().st_size, mtime=NOW, xxhash3_128=None,
-        )
-        file_repo = StubFileRepository(files=[entity])
-        svc = make_jobs_service(file_repo=file_repo)
-        svc.set_on_conflict_mode("overwrite-with-backup")
-        progress = make_progress(
-            curator_id=entity.curator_id,
-            src_path=str(src), dst_path=str(dst),
-        )
-
-        outcome, vhash = svc._execute_one_persistent_same_source(
-            progress, verify_hash=False, source_id="local",
-        )
-        assert outcome == MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP
-
     def test_collision_rename_with_suffix_mode(self, tmp_path):
         src = tmp_path / "src.txt"
         src.write_bytes(b"new data")
@@ -885,7 +865,7 @@ class TestExecuteOnePersistentSameSource:
                 progress, verify_hash=False, source_id="local",
             )
 
-    def test_trash_failure_is_swallowed(self, tmp_path, monkeypatch):
+    def test_source_not_held_is_reported(self, tmp_path, monkeypatch):
         src = tmp_path / "src.txt"
         src.write_bytes(b"data")
         dst = tmp_path / "dst.txt"
@@ -900,17 +880,17 @@ class TestExecuteOnePersistentSameSource:
             src_path=str(src), dst_path=str(dst),
         )
 
-        from curator._vendored import send2trash as s2t
-        monkeypatch.setattr(
-            s2t, "send2trash",
-            lambda p: (_ for _ in ()).throw(RuntimeError("trash full")),
-        )
+        audit = StubAuditRepository()
+        audit.insert = lambda e: audit.entries.append(e)
+        svc.audit = audit
+        monkeypatch.setattr(svc, "_hold_source", lambda *_: "[source not confirmed held]")
 
         outcome, _ = svc._execute_one_persistent_same_source(
             progress, verify_hash=False, source_id="local",
         )
-        # Move still succeeds despite trash failure.
+        # The move itself succeeded, and the record says the source remains.
         assert outcome == MigrationOutcome.MOVED
+        assert audit.entries[-1].details["source_problem"]
 
     def test_main_audit_none_skips_emission(self, tmp_path):
         # Lines 3075 False branch: audit=None → skip audit.insert block.
@@ -1112,71 +1092,6 @@ class TestExecuteOnePersistentCrossSource:
                 progress, verify_hash=False,
                 src_source_id="local", dst_source_id="gdrive",
             )
-
-    def test_skipped_collision_overwrite_with_backup_success(self, monkeypatch):
-        entity = FileEntity(
-            source_id="local", source_path="/src/x.txt", size=100, mtime=NOW,
-        )
-        file_repo = StubFileRepository(files=[entity])
-        svc, _ = self._setup(
-            monkeypatch,
-            (MigrationOutcome.SKIPPED_COLLISION, "/dst/x.txt", None),
-            file_repo=file_repo,
-        )
-        svc.set_on_conflict_mode("overwrite-with-backup")
-        progress = make_progress(
-            curator_id=entity.curator_id,
-            src_path="/src/x.txt", dst_path="/dst/x.txt",
-        )
-
-        monkeypatch.setattr(
-            svc, "_cross_source_overwrite_with_backup_for_progress",
-            lambda *a, **kw: (MigrationOutcome.MOVED, "/dst/x.txt", "h"),
-        )
-
-        outcome, vhash = svc._execute_one_persistent_cross_source(
-            progress, verify_hash=False,
-            src_source_id="local", dst_source_id="gdrive",
-        )
-        assert outcome == MigrationOutcome.MOVED_OVERWROTE_WITH_BACKUP
-
-    def test_skipped_collision_overwrite_degrade_returns_skipped(self, monkeypatch):
-        # retry_result is None → return SKIPPED_COLLISION.
-        svc, _ = self._setup(
-            monkeypatch,
-            (MigrationOutcome.SKIPPED_COLLISION, "/dst/x.txt", None),
-        )
-        svc.set_on_conflict_mode("overwrite-with-backup")
-        progress = make_progress()
-        monkeypatch.setattr(
-            svc, "_cross_source_overwrite_with_backup_for_progress",
-            lambda *a, **kw: None,
-        )
-
-        outcome, _ = svc._execute_one_persistent_cross_source(
-            progress, verify_hash=False,
-            src_source_id="local", dst_source_id="gdrive",
-        )
-        assert outcome == MigrationOutcome.SKIPPED_COLLISION
-
-    def test_skipped_collision_overwrite_retry_hash_mismatch(self, monkeypatch):
-        # retry_outcome2 != MOVED → return retry tuple.
-        svc, _ = self._setup(
-            monkeypatch,
-            (MigrationOutcome.SKIPPED_COLLISION, "/dst/x.txt", None),
-        )
-        svc.set_on_conflict_mode("overwrite-with-backup")
-        progress = make_progress()
-        monkeypatch.setattr(
-            svc, "_cross_source_overwrite_with_backup_for_progress",
-            lambda *a, **kw: (MigrationOutcome.HASH_MISMATCH, "/dst/x.txt", "bad"),
-        )
-
-        outcome, vhash = svc._execute_one_persistent_cross_source(
-            progress, verify_hash=False,
-            src_source_id="local", dst_source_id="gdrive",
-        )
-        assert outcome == MigrationOutcome.HASH_MISMATCH
 
     def test_skipped_collision_rename_with_suffix_success(self, monkeypatch):
         entity = FileEntity(

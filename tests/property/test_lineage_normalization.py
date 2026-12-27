@@ -31,13 +31,13 @@ pytestmark = pytest.mark.property
 uuid_st = st.integers(min_value=0, max_value=2**64 - 1).map(lambda i: UUID(int=i))
 
 
-def _file_with(curator_id: UUID, xxhash: str | None) -> FileEntity:
+def _file_with(curator_id: UUID, sha256: str | None) -> FileEntity:
     f = FileEntity(
         source_id="local",
         source_path=f"/tmp/{curator_id}",
         size=100,
         mtime=utcnow_naive(),
-        xxhash3_128=xxhash,
+        sha256=sha256,
     )
     # Override the auto-generated curator_id with our deterministic one.
     f.curator_id = curator_id
@@ -47,7 +47,7 @@ def _file_with(curator_id: UUID, xxhash: str | None) -> FileEntity:
 @given(uuid_a=uuid_st, uuid_b=uuid_st)
 @settings(max_examples=50, deadline=None)
 def test_dup_detector_never_emits_self_edges(uuid_a, uuid_b):
-    """Even with same xxhash, a file should never link to itself."""
+    """Even with same sha256, a file should never link to itself."""
     plugin = lineage_hash_dup.Plugin()
     h = "deadbeef" * 4
     a = _file_with(uuid_a, h)

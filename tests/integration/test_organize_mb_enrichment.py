@@ -19,6 +19,8 @@ from curator.storage import CuratorDB
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.source_repo import SourceRepository
 
+pytestmark = pytest.mark.usefixtures("network_on")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures

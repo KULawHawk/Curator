@@ -188,6 +188,7 @@ class FileInspectDialog(QDialog):
             ("Modified", _format_dt(f.mtime)),
             ("Created", _format_dt(f.ctime)),
             ("Inode", _stringify(f.inode)),
+            ("SHA-256", f.sha256 or ""),
             ("xxhash3_128", f.xxhash3_128 or ""),
             ("MD5", f.md5 or ""),
             ("Fuzzy hash", f.fuzzy_hash or ""),
@@ -1631,7 +1632,6 @@ class GroupDialog(QDialog):
 
     def _build_ui(self) -> None:
         from PySide6.QtWidgets import (
-            QCheckBox,
             QComboBox,
             QDoubleSpinBox,
             QLineEdit,
@@ -1676,7 +1676,7 @@ class GroupDialog(QDialog):
         # Match kind + similarity threshold (same row)
         row3 = QHBoxLayout()
         row3.addWidget(QLabel("Match kind:"))
-        self._rb_exact = QRadioButton("exact (xxhash3_128)")
+        self._rb_exact = QRadioButton("exact (SHA-256)")
         self._rb_exact.setChecked(True)
         self._rb_fuzzy = QRadioButton("fuzzy (MinHash-LSH)")
         self._rb_exact.toggled.connect(self._on_match_kind_changed)
@@ -1734,22 +1734,14 @@ class GroupDialog(QDialog):
         self._gr_layout.addWidget(self._lbl_no_results)
         layout.addWidget(self._grp_results, 1)
 
-        # --- Buttons + use-trash toggle -------------------------------
+        # --- Buttons -------------------------------
         row_btn = QHBoxLayout()
         self._btn_find = QPushButton("Find duplicates")
         self._btn_find.setDefault(True)
         self._btn_find.clicked.connect(self._on_find_clicked)
         row_btn.addWidget(self._btn_find)
 
-        self._cb_use_trash = QCheckBox("Move to trash (reversible)")
-        self._cb_use_trash.setChecked(True)
-        self._cb_use_trash.setToolTip(
-            "When checked: applying sends duplicates to OS Recycle Bin + "
-            "Curator's trash registry (restorable). When unchecked: hard delete."
-        )
-        row_btn.addWidget(self._cb_use_trash)
-
-        self._btn_apply = QPushButton("Apply (trash duplicates)")
+        self._btn_apply = QPushButton("Hold duplicates")
         self._btn_apply.clicked.connect(self._on_apply_clicked)
         self._btn_apply.setEnabled(False)
         row_btn.addWidget(self._btn_apply)
@@ -1983,13 +1975,12 @@ class GroupDialog(QDialog):
         from PySide6.QtWidgets import QMessageBox
 
         n = len(self._last_find_report.findings)
-        use_trash = self._cb_use_trash.isChecked()
-        action_word = "move to trash" if use_trash else "HARD DELETE"
+        action_word = "move to holding"
         reply = QMessageBox.question(
             self,
             "Confirm apply",
             f"This will {action_word} <b>{n}</b> non-keeper file(s).<br><br>"
-            f"<b>Use trash:</b> {'yes (reversible)' if use_trash else 'NO (irreversible)'}<br><br>"
+            f"Nothing is deleted. The files go to the holding folder.<br><br>"
             f"Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -2006,7 +1997,6 @@ class GroupDialog(QDialog):
         self._apply_worker = GroupApplyWorker(
             runtime=self.runtime,
             report=self._last_find_report,
-            use_trash=use_trash,
             bridge=self._bridge,
             parent=self,
         )
@@ -2251,14 +2241,6 @@ class CleanupDialog(QDialog):
         self._btn_find.setDefault(True)
         self._btn_find.clicked.connect(self._on_find_clicked)
         row_btn.addWidget(self._btn_find)
-
-        self._cb_use_trash = QCheckBox("Move to trash (reversible)")
-        self._cb_use_trash.setChecked(True)
-        self._cb_use_trash.setToolTip(
-            "When checked: applying sends items to OS Recycle Bin + Curator's "
-            "trash registry (restorable). When unchecked: hard delete."
-        )
-        row_btn.addWidget(self._cb_use_trash)
 
         self._btn_apply = QPushButton("Apply")
         self._btn_apply.clicked.connect(self._on_apply_clicked)
@@ -2517,14 +2499,13 @@ class CleanupDialog(QDialog):
         from PySide6.QtWidgets import QMessageBox
 
         n = len(self._last_find_report.findings)
-        use_trash = self._cb_use_trash.isChecked()
         mode_label = self._current_mode.replace("_", " ")
-        action = "move to trash" if use_trash else "HARD DELETE"
+        action = "move to holding"
         reply = QMessageBox.question(
             self,
             "Confirm apply",
             f"This will {action} <b>{n}</b> {mode_label} item(s).<br><br>"
-            f"<b>Use trash:</b> {'yes (reversible)' if use_trash else 'NO (irreversible)'}<br><br>"
+            f"Nothing is deleted. The files go to the holding folder.<br><br>"
             f"Continue?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -2538,7 +2519,6 @@ class CleanupDialog(QDialog):
         self._apply_worker = CleanupApplyWorker(
             runtime=self.runtime,
             report=self._last_find_report,
-            use_trash=use_trash,
             bridge=self._bridge,
             parent=self,
         )
@@ -2789,17 +2769,12 @@ class SourceAddDialog(QDialog):
         row_visibility.addWidget(QLabel("Share visibility:"))
         self._cb_share_visibility = QComboBox()
         self._cb_share_visibility.addItem("private (default)", "private")
-        self._cb_share_visibility.addItem("team", "team")
-        self._cb_share_visibility.addItem("public (auto-strip on migrate)", "public")
+        self._cb_share_visibility.addItem("team (moves into it are off)", "team")
+        self._cb_share_visibility.addItem("public (moves into it are off)", "public")
         self._cb_share_visibility.setToolTip(
-            "Controls metadata-stripping behavior on migrations TO this source.\n\n"
-            "  - private (default): no auto-strip; legacy behavior\n"
-            "  - team: no auto-strip\n"
-            "  - public: when files are migrated TO this source, EXIF/docProps/\n"
-            "    PDF metadata is automatically stripped to prevent accidental\n"
-            "    PII leakage (v1.7.29 T-B07).\n\n"
-            "Override per-migration with the 'Keep metadata' checkbox in the\n"
-            "Tier Scan dialog (v1.7.35 --no-autostrip).\n\n"
+            "Who can see this source.\n\n"
+            "Curator does not move or copy anything into a team or public\n"
+            "source. Use 'curator export-clean' to make cleaned copies there.\n\n"
             "CLI equivalent: --share-visibility on 'curator sources config'."
         )
         row_visibility.addWidget(self._cb_share_visibility)

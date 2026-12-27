@@ -105,7 +105,7 @@ def _stubs(*, find_completes=None, find_fails=None,
             return False
 
     class _ApplyW(QThread):
-        def __init__(self, *, runtime, report, use_trash, bridge, parent=None):
+        def __init__(self, *, runtime, report, bridge, parent=None):
             super().__init__(parent)
             self._bridge = bridge
 
@@ -533,28 +533,6 @@ class TestApplyPhase:
         monkeypatch.setattr(cs, "CleanupProgressBridge", bridge)
         dlg = CleanupDialog(rt)
         qtbot.addWidget(dlg)
-        dlg._le_path.setText(str(tmp_path))
-        dlg._on_find_clicked()
-        dlg._on_apply_clicked()
-        assert dlg.last_apply_report is apply_report
-
-    def test_apply_hard_delete(
-        self, qapp, qtbot, monkeypatch, tmp_path, silence_qmessagebox,
-    ):
-        from curator.gui.dialogs import CleanupDialog
-        rt = MagicMock()
-        find_report = _make_report(findings=[_make_finding()])
-        apply_report = _make_apply_report(results=[_make_result()])
-        find, apply_w, bridge = _stubs(
-            find_completes=find_report, apply_completes=apply_report,
-        )
-        import curator.gui.cleanup_signals as cs
-        monkeypatch.setattr(cs, "CleanupFindWorker", find)
-        monkeypatch.setattr(cs, "CleanupApplyWorker", apply_w)
-        monkeypatch.setattr(cs, "CleanupProgressBridge", bridge)
-        dlg = CleanupDialog(rt)
-        qtbot.addWidget(dlg)
-        dlg._cb_use_trash.setChecked(False)
         dlg._le_path.setText(str(tmp_path))
         dlg._on_find_clicked()
         dlg._on_apply_clicked()

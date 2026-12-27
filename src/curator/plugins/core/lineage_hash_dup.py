@@ -2,7 +2,7 @@
 
 DESIGN.md §8.3.1.
 
-If two files have the same xxhash3_128 fingerprint, they're DUPLICATEs
+If two files have the same SHA-256, they're DUPLICATEs
 with confidence 1.0. This is the cheapest, highest-confidence detector
 and runs first in the lineage pipeline.
 
@@ -25,7 +25,7 @@ DETECTOR_NAME = "curator.core.lineage_hash_dup"
 
 
 class Plugin:
-    """DUPLICATE detector via xxhash3_128 equality."""
+    """DUPLICATE detector via sha256 equality."""
 
     @hookimpl
     def curator_compute_lineage(
@@ -34,14 +34,14 @@ class Plugin:
         file_b: FileEntity,
     ) -> LineageEdge | None:
         # Both files must have full hashes to compare.
-        if not (file_a.xxhash3_128 and file_b.xxhash3_128):
+        if not (file_a.sha256 and file_b.sha256):
             return None
 
         # Defensive: don't claim a file is a duplicate of itself.
         if file_a.curator_id == file_b.curator_id:
             return None
 
-        if file_a.xxhash3_128 != file_b.xxhash3_128:
+        if file_a.sha256 != file_b.sha256:
             return None
 
         # Canonicalize direction (Q13). DUPLICATE is symmetric, so we

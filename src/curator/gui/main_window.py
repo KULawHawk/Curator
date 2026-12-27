@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from curator.services import problems
 from curator.gui.migrate_signals import MigrationProgressBridge
 from curator.gui.models import (
     AuditLogTableModel,
@@ -86,6 +87,21 @@ class CuratorMainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # UI construction
     # ------------------------------------------------------------------
+
+    def _check_problems(self) -> None:
+        count = sum(problems.found().values())
+        self._problems_button.setText(f"INCOMPLETE: {count} not done")
+        self._problems_button.setVisible(count > 0)
+
+    def _show_problems(self) -> None:
+        found = problems.found()
+        problems.reset()
+        self._check_problems()
+        QMessageBox.warning(
+            self, "Not everything was done",
+            "\n".join(f"{what} ({count})" for what, count in found.items())
+            + "\n\nThe log has the details.",
+        )
 
     def _build_ui(self) -> None:
         try:
@@ -228,6 +244,15 @@ class CuratorMainWindow(QMainWindow):
         # --- Status bar --------------------------------------------------
         sb = QStatusBar(self)
         self.setStatusBar(sb)
+        # What went wrong without stopping the work. Stays until it is read.
+        self._problems_button = QPushButton()
+        self._problems_button.setStyleSheet("color: #C62828; font-weight: bold;")
+        self._problems_button.clicked.connect(self._show_problems)
+        sb.addPermanentWidget(self._problems_button)
+        self._check_problems()
+        timer = QTimer(self)
+        timer.timeout.connect(self._check_problems)
+        timer.start(1000)
         self._status_db = QLabel()
         self._status_counts = QLabel()
         sb.addWidget(self._status_db, 1)
@@ -668,13 +693,7 @@ class CuratorMainWindow(QMainWindow):
                     on_progress=self._migrate_progress_bridge.progress_updated.emit,
                 )
             except Exception as e:  # noqa: BLE001 -- non-Qt thread boundary
-                # The failure surfaces in the GUI on next Refresh via
-                # the job's status field. Log here so it's not silent.
-                from loguru import logger
-                logger.warning(
-                    "MigrationService.run_job (GUI background) raised: {e}",
-                    e=e,
-                )
+                problems.note(f"a move job stopped: {e}", where=job_id, error=e)
 
         thread = threading.Thread(
             target=_runner,
@@ -1740,10 +1759,9 @@ class CuratorMainWindow(QMainWindow):
         ok = QMessageBox.question(
             self,
             "Send to Trash?",
-            f"Send this file to the OS Recycle Bin?\n\n{f.source_path}\n\n"
-            "Curator records the move so you can restore later from the "
-            "Trash tab (best effort -- on some platforms manual restoration "
-            "from the OS Recycle Bin may be required).",
+            f"Move this file to the holding folder?\n\n{f.source_path}\n\n"
+            "Nothing is deleted. The holding folder's ledger records where "
+            "it came from.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -1763,10 +1781,8 @@ class CuratorMainWindow(QMainWindow):
             self,
             "Restore from Trash?",
             f"Restore this file?\n\n{record.original_path}\n\n"
-            "Curator will attempt to move the file back from the OS "
-            "Recycle Bin. On some platforms (notably Windows) this is "
-            "not possible automatically -- you may need to restore "
-            "manually from the Recycle Bin.",
+            "Files in the holding folder are put back by hand, using its "
+            "ledger. Only old Recycle Bin records can be restored here.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -1802,7 +1818,7 @@ class CuratorMainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _perform_trash(self, curator_id: UUID, *, reason: str) -> tuple[bool, str]:
-        """Send a file to the OS trash via TrashService. Best-effort.
+        """Move a file to the holding folder via TrashService. Best-effort.
 
         Returns ``(success, message)``. Never raises. ``message`` is
         suitable to display in a dialog.
@@ -1812,9 +1828,9 @@ class CuratorMainWindow(QMainWindow):
                 curator_id, reason=reason, actor="user.gui",
             )
         except Exception as e:  # noqa: BLE001 -- boundary catch
-            return False, f"Failed to send to Trash: {e}"
+            return False, f"Not completed: {e}"
         return True, (
-            f"Sent to OS Recycle Bin.\n\n"
+            f"Moved to the holding folder.\n\n"
             f"Original: {record.original_path}\n"
             f"Trash record id: {record.curator_id}"
         )
@@ -1822,26 +1838,17 @@ class CuratorMainWindow(QMainWindow):
     def _perform_restore(self, curator_id: UUID) -> tuple[bool, str]:
         """Restore a file from trash via TrashService. Best-effort.
 
-        Returns ``(success, message)``. Never raises. On Windows, this
-        will typically fail with ``RestoreImpossibleError`` because
-        ``send2trash`` doesn't return the OS trash location -- the
-        message tells the user to restore manually from the Recycle
-        Bin. The trash record stays in place so they can re-attempt.
+        Returns ``(success, message)``. Never raises. Held files raise
+        ``RestoreImpossibleError``: they are put back by hand from the
+        holding folder's ledger.
         """
         try:
             file = self.runtime.trash.restore(curator_id, actor="user.gui")
         except Exception as e:  # noqa: BLE001
-            # RestoreImpossibleError gets a friendlier message; everything
-            # else falls through with a generic prefix.
+            # RestoreImpossibleError already says what to do.
             cls = type(e).__name__
             if cls == "RestoreImpossibleError":
-                return False, (
-                    "Curator can't restore this file automatically (the OS "
-                    "trash location wasn't recorded at trash time). Please "
-                    "open your Recycle Bin and restore it manually. The "
-                    "Curator trash record will remain so you can refer to "
-                    "it for the original path."
-                )
+                return False, str(e)
             return False, f"Failed to restore: {e}"
         return True, f"Restored to:\n{file.source_path}"
 
@@ -2299,7 +2306,7 @@ class CuratorMainWindow(QMainWindow):
             "<p><code>Curator/scripts/workflows/</code></p>"
             "<p>Every destructive workflow is cautious-by-default: plan-mode preview,"
             " explicit user confirmation before any changes, and everything routes"
-            " through the OS Recycle Bin (reversible).</p>"
+            " through the holding folder. Nothing is deleted.</p>"
             "<p>Native PySide6 dialogs replacing these scripts are planned for v1.7."
             " See <code>docs/design/GUI_V2_DESIGN.md</code>.</p>",
         )

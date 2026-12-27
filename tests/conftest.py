@@ -27,6 +27,7 @@ import dataclasses
 import re
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Iterator
 
 import pluggy
@@ -301,3 +302,86 @@ def strip_ansi():
     def _strip(text: str) -> str:
         return _ANSI_ESCAPE_PATTERN.sub("", text)
     return _strip
+
+
+# ---------------------------------------------------------------------------
+# The guard. Curator reads nothing until the hold is off and the private guard
+# files load, so every test gets a real, made-up pair that guards nothing it
+# uses. Commands run in a test get pytest's own folder as the approved one;
+# code called directly may use any path, because many tests use made-up ones.
+# Tests of the hold, the guard or the approved folders replace these.
+# ---------------------------------------------------------------------------
+
+GUARD_HEADER = "# guard-format: 1\n# list-version: test\nrule_id\tkind\tvalue\tapplies_to\tnote\n"
+
+
+@pytest.fixture(scope="session")
+def guard_folder(tmp_path_factory) -> Path:
+    folder = tmp_path_factory.mktemp("guard")
+    kept_away = tmp_path_factory.mktemp("kept_away")
+    (folder / "guard_names.tsv").write_text(
+        GUARD_HEADER + "t001\tsubstr\tzzquokkaguardzz\tany\tmade up\n", encoding="utf-8")
+    (folder / "protected_folders.txt").write_text(f"{kept_away}\n", encoding="utf-8")
+    (folder / "approved.txt").write_text(f"{tmp_path_factory.getbasetemp()}\n", encoding="utf-8")
+    return folder
+
+
+@pytest.fixture(autouse=True)
+def files_may_be_read(monkeypatch, guard_folder):
+    from curator.services import guard
+
+    monkeypatch.setattr("curator.build_policy.HOLD", False)
+    monkeypatch.setenv(guard.ENV_VAR, str(guard_folder))
+    monkeypatch.setenv(guard.ROOTS_ENV, str(guard_folder / "approved.txt"))
+    monkeypatch.setenv(guard.HASH_ROOTS_ENV, str(guard_folder / "approved.txt"))
+    monkeypatch.setattr(guard, "_current", guard._current)  # put back afterwards
+    guard.set_up(pdf_allowed=True)
+    anywhere = SimpleNamespace(covers=lambda _path: True)
+    guard._current.roots = guard._current.hash_roots = anywhere
+
+
+# ---------------------------------------------------------------------------
+# Opt-in switches for tests of features this build ships turned off, and for
+# tests that need the removal door to work. Ask for them by name, or with
+# ``pytestmark = pytest.mark.usefixtures(...)``; nothing here is automatic.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def network_on(monkeypatch):
+    monkeypatch.setattr("curator.build_policy.NETWORK_FEATURES", True)
+
+
+@pytest.fixture
+def shared_destinations_on(monkeypatch):
+    monkeypatch.setattr("curator.build_policy.SHARED_DESTINATIONS", True)
+
+
+@pytest.fixture
+def claude_connection_on(monkeypatch):
+    monkeypatch.setattr("curator.build_policy.CLAUDE_CONNECTION", True)
+
+
+@pytest.fixture
+def working_door(monkeypatch, tmp_path_factory):
+    """Every RetireService really moves the item to a holding folder.
+
+    Returns the list of ``(path, why)`` it was asked for. The checks inside
+    RetireService are covered by tests/acceptance, not here.
+    """
+    import os
+    import shutil
+
+    from curator.services.retire import RetireError, RetireService
+
+    root = tmp_path_factory.mktemp("holding")
+    asked: list[tuple[str, str]] = []
+
+    def retire(self, path, *, why, cost):
+        if not os.path.lexists(path):
+            raise RetireError(f"{path} does not exist.")
+        asked.append((str(path), why))
+        shutil.move(str(path), str(root / f"{len(asked)}"))
+
+    monkeypatch.setattr(RetireService, "retire", retire)
+    return asked

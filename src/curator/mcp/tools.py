@@ -311,8 +311,8 @@ class LineageGraph(BaseModel):
 class DuplicateGroup(BaseModel):
     """A set of files sharing the same content hash."""
 
-    xxhash3_128: str = Field(
-        ..., description="The shared xxh3_128 fingerprint.",
+    sha256: str = Field(
+        ..., description="The shared SHA-256 fingerprint.",
     )
     files: list[FileSummary] = Field(
         ...,
@@ -747,15 +747,15 @@ def register_tools(mcp: "FastMCP", runtime: "CuratorRuntime") -> None:
     @mcp.tool()
     def find_duplicates(
         file_id: str | None = None,
-        xxhash3_128: str | None = None,
+        sha256: str | None = None,
     ) -> list[DuplicateGroup]:
-        """Find files with identical content (matching xxh3_128 hash).
+        """Find files with identical content (matching SHA-256 hash).
 
         Two ways to query:
 
         - ``file_id`` given: look up the file's hash, then return all
           files sharing that hash (including the original).
-        - ``xxhash3_128`` given: directly return all files with that hash.
+        - ``sha256`` given: directly return all files with that hash.
 
         Pass exactly one of these. Passing neither returns an empty
         list (use ``query_files`` for unfiltered browsing).
@@ -765,7 +765,7 @@ def register_tools(mcp: "FastMCP", runtime: "CuratorRuntime") -> None:
         Args:
             file_id: A file's curator_id (UUID). Look up its hash, then
                 find all files with that hash.
-            xxhash3_128: A specific hash to search for (hex string).
+            sha256: A specific hash to search for (hex string).
 
         Returns:
             A list with 0 or 1 DuplicateGroup. Empty if no files match
@@ -774,25 +774,25 @@ def register_tools(mcp: "FastMCP", runtime: "CuratorRuntime") -> None:
             ``len(files) == 1`` means "no duplicates exist for this file."
         """
         target_hash: str | None = None
-        if xxhash3_128:
-            target_hash = xxhash3_128
+        if sha256:
+            target_hash = sha256
         elif file_id:
             cid = _parse_file_id(file_id)
             if cid is None:
                 return []
             file = runtime.file_repo.get(cid)
-            if file is None or file.xxhash3_128 is None:
+            if file is None or file.sha256 is None:
                 return []
-            target_hash = file.xxhash3_128
+            target_hash = file.sha256
 
         if target_hash is None:
             return []  # neither input provided
 
-        files = runtime.file_repo.find_by_hash(target_hash)
+        files = runtime.file_repo.find_by_sha256(target_hash)
         if not files:
             return []
         return [DuplicateGroup(
-            xxhash3_128=target_hash,
+            sha256=target_hash,
             files=[_file_to_summary(f) for f in files],
         )]
 

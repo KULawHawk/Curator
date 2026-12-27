@@ -9,6 +9,8 @@ from __future__ import annotations
 import pluggy
 from loguru import logger
 
+from curator.services import problems
+
 
 def register_core_plugins(pm: pluggy.PluginManager) -> None:
     """Register all built-in plugins on the given plugin manager.
@@ -49,11 +51,8 @@ def register_core_plugins(pm: pluggy.PluginManager) -> None:
         try:
             pm.register(plugin_cls(), name=f"curator.core.{name}")
             logger.debug("Registered core plugin: curator.core.{name}", name=name)
-        except Exception as e:  # pragma: no cover — defensive
+        except Exception as e:  # noqa: BLE001
             # A malformed core plugin must not crash the whole app — log
             # and continue. Phase Alpha is forgiving here; Phase Beta
             # will likely tighten this to a hard fail in dev mode.
-            logger.error(
-                "Failed to register core plugin {name}: {err}",
-                name=name, err=e,
-            )
+            problems.note("a plugin did not load, so its checks did not run", where=name, error=e)

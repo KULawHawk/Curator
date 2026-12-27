@@ -136,25 +136,6 @@ class TestTrashCmd:
         assert '"trashed"' in combined
         assert '/json.txt' in combined
 
-    def test_send2trash_unavailable_errors(
-        self, runner, isolated_cli_db, monkeypatch,
-    ):
-        f = _setup(isolated_cli_db, "/unavail.txt")
-        from curator.services.trash import TrashService, Send2TrashUnavailableError
-
-        def _stub_raise(self, curator_id, *, reason, actor):
-            raise Send2TrashUnavailableError("send2trash not installed")
-
-        monkeypatch.setattr(TrashService, "send_to_trash", _stub_raise)
-        result = runner.invoke(
-            app,
-            ["--db", str(isolated_cli_db["db_path"]),
-             "trash", str(f.curator_id), "--apply"],
-        )
-        assert result.exit_code == 1
-        combined = result.stdout + (result.stderr or "")
-        assert "send2trash" in combined.lower()
-
     def test_trash_vetoed_errors(self, runner, isolated_cli_db, monkeypatch):
         f = _setup(isolated_cli_db, "/veto.txt")
         from curator.services.trash import TrashService, TrashVetoed

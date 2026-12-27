@@ -16,6 +16,8 @@ from typer.testing import CliRunner
 
 from curator.cli.main import app
 
+pytestmark = pytest.mark.usefixtures("network_on")
+
 
 @pytest.fixture
 def runner() -> CliRunner:

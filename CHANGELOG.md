@@ -6,6 +6,109 @@ versioning where reasonable.
 
 ---
 
+## [Unreleased] — Nothing is deleted, nothing is overwritten
+
+**Trimmed ceremony.** Work in progress on the `fix/callimachus-contract` branch.
+
+### Removal
+
+- Every removal now goes through one door, `services/retire.py`. It runs an external `safe_retire` tool (approved by SHA-256, checked before every call) that moves the item to a holding folder on the same drive and writes a ledger line. If the tool is missing, changed, refuses or fails, nothing else is tried.
+- Until `[retire]` in `curator.toml` names the tool, the holding folder and the base folder, every removal is refused.
+- `--no-trash` and both "hard delete" paths in the window are gone. Old scripts that pass `--no-trash` stop with an error.
+- Duplicates are compared again by SHA-256 just before removal, so fuzzy matches and files edited since the scan are left alone. This covers `cleanup duplicates` and `group --apply`.
+- The bundled `send2trash` is removed. Google Drive deletes are refused.
+- `cleanup` and `group --apply` now exit 1 if any item was left undone. `group --apply` used to print "trashed" before trying.
+
+### Overwriting
+
+- Copies are built in a private folder, checked by xxhash and SHA-256, then published under a name that must still be free. A file that appears mid-copy is never replaced or deleted.
+- `--on-conflict overwrite-with-backup` is off and skips the file.
+- Metadata stripping makes a second file; it no longer replaces the first.
+- Because of that, `migrate` and `tier` refuse a destination marked `public` or `team` before anything is copied (`SHARED_DESTINATIONS` in `build_policy.py`). Runs with more than one worker never removed metadata at all. Use `curator export-clean` to make cleaned copies. `--no-autostrip` has no effect.
+- Organize, revert, restore, clean export and audit export refuse a name that is taken. Organize no longer moves between drives; use `curator migrate`.
+- An unreadable staging list is kept under a new name. It used to be written over.
+
+### Guard and hold
+
+- `build_policy.HOLD` is on: this build does not list, open, hash or index any file. Turning it off is a new reviewed version, not a setting.
+- `services/guard.py` reads two private files, `guard_names.tsv` and `protected_folders.txt`, from the folder given by `--guard-dir` or `CURATOR_GUARD_DIR`. There is no default and no built-in list. If either file is missing or wrong, nothing is read and the command exits 3.
+- Scanning, watching, hashing, file typing, cleanup, moves, organize, metadata stripping, the personal-data scan and the photo, document and music readers all ask the guard first. Guarded files are left out of the index, and messages give the rule id, never the name.
+- PDFs are listed but not opened unless the run has `--hash-pdf`.
+- `guard_names.tsv` may use the kind `dir` (or `any`): a folder name that guards the folder and everything under it, at any depth.
+- `docs/guard/` has examples with made-up names. The real files are in `.gitignore`.
+
+### Approved folders
+
+- Curator lists only what is in the file given by `--roots-file` (or `CURATOR_ROOTS_FILE`), and opens only what is in the one given by `--hash-roots-file` (or `CURATOR_HASH_ROOTS_FILE`). No list means nothing is approved. Lines are folders or exact files.
+- A line is ignored if it is a whole drive, the home folder or above it, guarded, missing, not a full path, or overlapping another line. `curator doctor` reports these by line number, never by path.
+- Moves and removals outside the approved folders are refused too.
+- `scan` shows how many files were left out and which rule did it, and now exits 1 if any file had an error. A scan root that is not approved exits 3 before its name is printed.
+
+- The first Windows run found that `\\?\C:\a` and `C:\a` were treated as different places. Python uses the long form if it was typed, and also when a folder appears while a path is being resolved. With several workers, that could refuse files in approved folders at random. It also meant a protected folder, a system folder or the holding folder could go unrecognized when written that way. All path checks now treat both forms as one. A network path is refused as an approved folder.
+
+### Approval card for one batch
+
+- `cleanup duplicates --blocked-job "name"` writes a batch of exact duplicates when free space is below the owner's floor. Above the floor it says nothing. `--batch ID` shows the card after a second agent has written a PASS; Curator never writes one.
+- Each showing has a new random 6-digit code. Only that code, typed back in a real console window, approves, and only that batch. It is never written to a file, log or ledger. A PASS that was withdrawn, or space that came back, while the card was on screen stops it.
+- A batch that lists a file twice, also under two names, or lists a file both to go and to keep, is refused.
+- Files are read fresh three times: for the batch, for the card, and just before each move. Any that changed stay where they are.
+- Approved files go to the holding folder. The ledger line holds the batch, "approved by one-time code", the Chicago time, both SHA-256 values and the second agent's PASS. Nothing is purged.
+- Never offered: files or masters off C:, in OneDrive, in the holding folder, guarded, or in a folder on the `never` list; system files; and files with no second copy on another disk, unless their folder is listed as rebuildable.
+- `[override]` in `curator.toml` must be filled in first.
+
+### Fingerprints
+
+- Every hashed file now also gets a SHA-256, and only SHA-256 decides that two files are the same. xxhash and MD5 stay as quick hints. Database change `005_sha256` adds the column; files hashed by an older version are hashed again on the next scan.
+- Two drives can reuse the same file number. Curator now checks the drive as well before treating two names as one file.
+
+### Errors no longer look like success
+
+`services/problems.py` collects anything that went wrong without stopping the run. When a command ends it prints one `INCOMPLETE:` line per kind and exits 1. A step that could not be done at all prints `FAIL:`. Before this, all of the following exited 0:
+
+- A folder that could not be listed, or a file whose details could not be read, was skipped without a word. A scan could say it was complete when it was not.
+- If the index could not be read, `migrate` and `organize` showed an empty plan and `cleanup duplicates` said "No duplicates found".
+- `migrate --apply` said "Migration applied" when files failed, when an original was not confirmed held, or when a move was not written in the log or the index.
+- `organize` moved files even if its undo list could not be saved, and said nothing.
+- A removal that could not be written in the log or the index was reported as done.
+
+Four checks also failed in the unsafe direction, and now refuse:
+
+- In a move between two sources, a read that broke partway was taken for the end of the file, so a cut-off copy passed its own check.
+- A pre-removal or pre-restore check that crashed counted as a yes.
+- A system-folder check that could not resolve a path answered "not a system folder".
+- A project-folder or link check that hit an error counted as "nothing found".
+
+Found by review:
+
+- **A short piece of a file is no longer taken for its end.** Copies between sources are read to the end and compared with the size the source reports. Fingerprints are checked against the size the scan saw, so none is stored for part of a file.
+- **A copy that could not be checked does not stay at the destination.** It goes to holding, and is reported if that fails. Before, the next run took it for a finished copy. Copies between sources are now always compared by SHA-256, also with `--no-verify-hash`.
+- A source that hands back more than the file's size is stopped, instead of being read until memory runs out.
+- A move to a destination the index does not know is refused, because nobody can say whether it is shared.
+- A worker that cannot lock the index stops. It used to carry on, so two workers could take the same file.
+- Also reported now: a plugin that did not load, a log entry that was not saved, an undo list that was set aside, an open-file check that could not look into every program, and project folders that could not be read.
+- An unreadable bundle member is listed as unreadable, not missing.
+- The window shows a red `INCOMPLETE` button in its status bar until the list is opened.
+
+`tests/acceptance/test_swallowed_errors.py` scans the source, except the window and the parts that are off. Every handler that carries on silently must be listed there, with how many there are and a reason.
+
+### Off in this build
+
+- Google Drive, the MusicBrainz lookup and `curator-mcp` are off, as constants in `build_policy.py`. No setting turns them on.
+
+### Fixed
+
+- `mcp` is pinned below 2, which removed the module `curator-mcp` uses.
+
+### Lesson captured
+
+**#109 — A test that fails on the old code has proved nothing until you read why it failed.** The acceptance tests for this work were run on the unmodified code first, where they were supposed to fail. 56 of 60 did, and that looked right. About 17 of those had crashed on mistakes in the tests' own setup (a wrong argument name, a wrong attribute), so they would have "failed" against correct code too. A red result has the same false-signal problem as a green one (#93, #107, #108).
+
+**How to apply:** when running new tests against old code, list the failure messages, not the count. Each one should name the old behavior: a file gone, a file replaced, a call made. Report failures caused by a missing feature (`ModuleNotFoundError`) separately, because they do not show the old behavior was wrong.
+
+**#110 — A test can lock a bug in place.** Seven unit tests required the behavior above, some by name: `test_none_mid_loop_is_eof_returns_joined`, `test_repo_failure_returns_empty_plan_without_raising`. They were written to cover the lines of a handler, so they recorded what the code did, not what it should do. The coverage report showed those lines as fully tested.
+
+**How to apply:** when a test exists to cover an `except` branch, write down what the user should see after that error, and assert that. "Does not raise" and "returns empty" are warning signs: ask whether the caller can tell the result from success.
+
 ## [2.0.0-rc3] — 2026-05-24 — RC soak bugfix: CI test collection regression (`ModuleNotFoundError: No module named 'tests'`)
 
 **Trimmed ceremony.** Second soak-period ship. A *CI-only* regression — invisible to every local coverage measurement that produced the v2.0 apex-accuracy headline numbers — surfaced when the v2.0.0-rc1 / rc2 stamps finally got attention. The fix is a single line of pytest config; the lessons are larger.

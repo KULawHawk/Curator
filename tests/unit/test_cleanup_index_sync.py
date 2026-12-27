@@ -43,6 +43,8 @@ from curator.storage.queries import FileQuery
 from curator.storage.repositories.file_repo import FileRepository
 from curator.storage.repositories.source_repo import SourceRepository
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures (mirror test_cleanup_duplicates fixtures)
@@ -103,7 +105,7 @@ def _seed_file(
         source_path=path,
         size=size,
         mtime=mtime or datetime(2024, 1, 1),
-        xxhash3_128=hash_hex,
+        sha256=hash_hex,
         extension=Path(path).suffix.lower() or None,
     )
     file_repo.upsert(entity)
@@ -135,7 +137,7 @@ class TestDuplicateApplyIndexSync:
 
         report = cleanup.find_duplicates()
         assert report.count == 1
-        result = cleanup.apply(report, use_trash=False)
+        result = cleanup.apply(report)
         assert result.deleted_count == 1
 
         # Re-fetch by curator_id to check soft-delete state.
@@ -164,7 +166,7 @@ class TestDuplicateApplyIndexSync:
 
         first = cleanup.find_duplicates()
         assert first.count == 1
-        cleanup.apply(first, use_trash=False)
+        cleanup.apply(first)
 
         # Run dedup AGAIN \u2014 the duplicate should no longer appear.
         second = cleanup.find_duplicates()
@@ -187,7 +189,7 @@ class TestJunkApplyIndexSync:
         entity = _seed_file(file_repo, path=str(thumbs), size=4)
 
         report = cleanup.find_junk_files(tmp_path)
-        cleanup.apply(report, use_trash=False)
+        cleanup.apply(report)
 
         after = file_repo.get(entity.curator_id)
         assert after is not None
@@ -203,7 +205,7 @@ class TestJunkApplyIndexSync:
         thumbs.write_bytes(b"junk")
 
         report = cleanup.find_junk_files(tmp_path)
-        result = cleanup.apply(report, use_trash=False)
+        result = cleanup.apply(report)
         assert result.deleted_count == 1
         assert result.failed_count == 0
         assert not thumbs.exists()
@@ -253,7 +255,7 @@ class TestIndexSyncDefensive:
         thumbs = tmp_path / "Thumbs.db"
         thumbs.write_bytes(b"x")
         report = svc.find_junk_files(tmp_path)
-        result = svc.apply(report, use_trash=False)
+        result = svc.apply(report)
         assert result.deleted_count == 1
         assert not thumbs.exists()
 
@@ -275,7 +277,7 @@ class TestIndexSyncDefensive:
         thumbs = tmp_path / "Thumbs.db"
         thumbs.write_bytes(b"x")
         report = svc.find_junk_files(tmp_path)
-        result = svc.apply(report, use_trash=False)
+        result = svc.apply(report)
 
         # Apply should report DELETED despite the index-sync failure.
         assert result.deleted_count == 1
@@ -296,6 +298,6 @@ class TestIndexSyncDefensive:
         thumbs = tmp_path / "Thumbs.db"
         thumbs.write_bytes(b"x")
         report = svc.find_junk_files(tmp_path)
-        result = svc.apply(report, use_trash=False)
+        result = svc.apply(report)
         assert result.deleted_count == 1
         assert result.failed_count == 0

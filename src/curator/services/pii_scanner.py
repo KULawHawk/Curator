@@ -48,6 +48,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Callable
+from curator.services import guard, problems
 
 
 # ---------------------------------------------------------------------------
@@ -745,12 +746,20 @@ class PIIScanner:
                 error=f"Not a file (or doesn't exist): {p}",
             )
 
+        rule = guard.current().open_rule(p)
+        if rule:
+            return PIIScanReport(
+                source="(guarded)", bytes_scanned=0, truncated=False,
+                error=f"guarded ({rule}); not opened",
+            )
+
         try:
             file_size = p.stat().st_size
             with open(p, "rb") as f:
                 raw = f.read(self.head_bytes)
             truncated = file_size > self.head_bytes
         except Exception as e:  # noqa: BLE001 -- best-effort
+            problems.note("a file could not be checked for personal data", where=p, error=e)
             return PIIScanReport(
                 source=str(p),
                 bytes_scanned=0, truncated=False,
@@ -799,7 +808,7 @@ class PIIScanner:
         )
 
         reports: list[PIIScanReport] = []
-        iterator = d.rglob("*") if recursive else d.glob("*")
+        iterator = guard.current().files(d, recursive=recursive)
         for child in iterator:
             if not child.is_file():
                 continue

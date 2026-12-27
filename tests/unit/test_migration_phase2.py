@@ -51,6 +51,8 @@ from curator.services.migration import (
 )
 from curator.services.safety import SafetyLevel, SafetyReport
 
+pytestmark = pytest.mark.usefixtures("working_door")
+
 
 # ---------------------------------------------------------------------------
 # Fixtures (parallel pattern to test_migration.py Phase 1)
@@ -512,6 +514,7 @@ class TestResume:
 
         # Run a second time -- should no-op
         report2 = migration_service.run_job(job_id, workers=2)
+        assert [m.error for m in report2.moves if m.error] == []
         assert report2.moved_count == 5
         # Audit log still shows only 5 entries (no re-execution)
         entries = rt.audit_repo.query(action="migration.move", limit=20)

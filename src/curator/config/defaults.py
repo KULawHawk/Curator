@@ -33,10 +33,24 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "prefix_bytes": 4096,
         "suffix_bytes": 4096,
     },
+    "retire": {
+        # Curator never deletes. It runs this tool, which moves an item into
+        # a holding folder on the same drive. Until all three are set, every
+        # removal is refused.
+        "tool_path": None,
+        "holding_root": None,
+        "base": None,
+        "who": "curator",
+    },
+    "override": {
+        # The approval card for one batch of duplicates (services/override.py).
+        # Until these are set, no card is ever offered.
+        "batches": None,     # folder for batch files and the second agent's reviews
+        "floor_gb": None,    # offer only when free space is below this
+        "never": None,       # folders that are never offered; at least one
+        "rebuildable": [],   # folders whose files need no second copy elsewhere
+    },
     "trash": {
-        # Phase Alpha: 'os_recycle_bin' is the only supported provider.
-        # Phase Beta+ may add 'curator_managed' (Curator owns the trash dir).
-        "provider": "os_recycle_bin",
         "restore_metadata": True,
         # ``None`` = never auto-purge from Curator's trash registry.
         "purge_older_than_days": None,

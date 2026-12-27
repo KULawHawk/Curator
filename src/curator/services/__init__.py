@@ -69,7 +69,6 @@ from curator.services.trash import (
     NotInTrashError,
     RestoreImpossibleError,
     RestoreVetoed,
-    Send2TrashUnavailableError,
     TrashError,
     TrashService,
     TrashVetoed,
@@ -120,6 +119,5 @@ __all__ = [
     "RestoreVetoed",
     "NotInTrashError",
     "RestoreImpossibleError",
-    "Send2TrashUnavailableError",
     "FileNotFoundError",
 ]

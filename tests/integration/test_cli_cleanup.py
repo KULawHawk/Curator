@@ -13,7 +13,7 @@ from curator.services.cleanup import CleanupService
 from curator.services.safety import SafetyService
 
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("working_door")]
 
 
 @pytest.fixture
@@ -124,7 +124,7 @@ class TestCleanupJunk:
         assert (tmp_path / "real_file.txt").exists()
         assert (tmp_path / "Thumbs.db").exists()
 
-    def test_apply_with_no_trash_permadeletes(
+    def test_apply_moves_junk_to_holding(
         self, runner, db_path, tmp_path, monkeypatch
     ):
         _isolated_safety(monkeypatch)
@@ -133,7 +133,7 @@ class TestCleanupJunk:
         result = runner.invoke(
             app,
             ["--db", str(db_path), "cleanup", "junk",
-             str(tmp_path), "--apply", "--no-trash"],
+             str(tmp_path), "--apply"],
         )
         assert result.exit_code == 0, result.stdout
         assert "Cleanup apply" in result.stdout

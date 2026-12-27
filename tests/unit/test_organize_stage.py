@@ -274,11 +274,11 @@ class TestStage:
             proposed_relative="A/B/x.mp3",
         )
 
-        # Force shutil.move to raise.
+        # Force the move to raise.
         import curator.services.organize as org_mod
         def boom(*a, **kw):
             raise PermissionError("denied")
-        monkeypatch.setattr(org_mod.shutil, "move", boom)
+        monkeypatch.setattr(org_mod, "_move_file", boom)
 
         svc = _build_service()
         report = svc.stage(plan, stage_root=stage_root)
@@ -360,7 +360,7 @@ class TestRevertStage:
         with pytest.raises(FileNotFoundError):
             svc.revert_stage(empty)
 
-    def test_full_round_trip_restores_file_and_deletes_manifest(self, tmp_path):
+    def test_full_round_trip_restores_file_and_empties_manifest(self, tmp_path):
         src, stage_root, original_path, svc = self._stage_one_file(tmp_path)
         assert not src.exists()  # was moved during stage
 
@@ -373,8 +373,8 @@ class TestRevertStage:
         assert original_path.exists()
         assert original_path.read_bytes() == b"audio"
 
-        # Manifest deleted now that everything reverted.
-        assert not (stage_root / STAGE_MANIFEST_NAME).exists()
+        # Nothing left on the manifest.
+        assert (stage_root / STAGE_MANIFEST_NAME).read_text() == "[]"
 
     def test_skipped_when_original_occupied(self, tmp_path):
         src, stage_root, original_path, svc = self._stage_one_file(tmp_path)
@@ -403,8 +403,8 @@ class TestRevertStage:
         assert report.restored_count == 0
         assert report.skipped_count == 1
         assert report.moves[0].outcome == RevertOutcome.SKIPPED_STAGED_MISSING
-        # Manifest deleted because staged file is gone (nothing more to do).
-        assert not manifest.exists()
+        # The staged file is gone, so nothing is left on the manifest.
+        assert manifest.read_text() == "[]"
 
     def test_partial_revert_leaves_remaining_entries(self, tmp_path):
         # Stage two files, then occupy one original. Revert should

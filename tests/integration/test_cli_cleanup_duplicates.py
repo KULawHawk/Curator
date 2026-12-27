@@ -13,7 +13,7 @@ from curator.services.cleanup import CleanupService
 from curator.services.safety import SafetyService
 
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("working_door")]
 
 
 @pytest.fixture
@@ -126,11 +126,10 @@ class TestCleanupDuplicatesPlanApply:
             app, ["--db", str(db_path), "scan", "local", str(media)],
         )
 
-        # Apply with --no-trash so behaviour is deterministic regardless of OS trash backend.
         result = runner.invoke(
             app,
             ["--json", "--db", str(db_path), "cleanup", "duplicates",
-             "--apply", "--no-trash"],
+             "--apply"],
         )
         assert result.exit_code == 0, result.stdout
         payload = json.loads(result.stdout)

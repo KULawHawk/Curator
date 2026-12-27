@@ -337,6 +337,7 @@ def _make_file(
     source_path: str = "/tmp/x.txt",
     size: int = 100,
     xxhash3_128: str | None = "deadbeef" * 4,
+    sha256: str | None = None,
     extension: str | None = ".txt",
     file_type: str | None = "text/plain",
 ):
@@ -352,6 +353,7 @@ def _make_file(
         size=size,
         mtime=utcnow_naive(),
         xxhash3_128=xxhash3_128,
+        sha256=sha256,
         extension=extension,
         file_type=file_type,
     )
@@ -554,21 +556,21 @@ class TestFindDuplicates:
 
     def test_finds_dups_by_hash(self, server, runtime):
         h = "a" * 32
-        _make_file(runtime, source_path="/a", xxhash3_128=h)
-        _make_file(runtime, source_path="/b", xxhash3_128=h)
-        _make_file(runtime, source_path="/c", xxhash3_128="b" * 32)  # different
+        _make_file(runtime, source_path="/a", sha256=h)
+        _make_file(runtime, source_path="/b", sha256=h)
+        _make_file(runtime, source_path="/c", sha256="b" * 32)  # different
         result = _call_tool_sync(
-            server, "find_duplicates", {"xxhash3_128": h},
+            server, "find_duplicates", {"sha256": h},
         )
         data = _extract_payload(result)
         assert len(data) == 1
-        assert data[0]["xxhash3_128"] == h
+        assert data[0]["sha256"] == h
         assert len(data[0]["files"]) == 2
 
     def test_finds_dups_by_file_id(self, server, runtime):
         h = "c" * 32
-        f1 = _make_file(runtime, source_path="/a", xxhash3_128=h)
-        _make_file(runtime, source_path="/b", xxhash3_128=h)
+        f1 = _make_file(runtime, source_path="/a", sha256=h)
+        _make_file(runtime, source_path="/b", sha256=h)
         result = _call_tool_sync(
             server, "find_duplicates", {"file_id": str(f1.curator_id)},
         )
@@ -580,7 +582,7 @@ class TestFindDuplicates:
         """Querying a file with no dups returns a 1-file group.
         len(files) == 1 conveys 'no duplicates' to the LLM."""
         h = "d" * 32
-        f = _make_file(runtime, xxhash3_128=h)
+        f = _make_file(runtime, sha256=h)
         result = _call_tool_sync(
             server, "find_duplicates", {"file_id": str(f.curator_id)},
         )
@@ -590,7 +592,7 @@ class TestFindDuplicates:
 
     def test_empty_for_unknown_hash(self, server):
         result = _call_tool_sync(
-            server, "find_duplicates", {"xxhash3_128": "nonexistent"},
+            server, "find_duplicates", {"sha256": "nonexistent"},
         )
         data = _extract_payload(result)
         assert data == []

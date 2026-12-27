@@ -314,14 +314,14 @@ class TestPerformTrash:
         cid = uuid4()
         success, msg = window._perform_trash(cid, reason="test")
         assert success
-        assert "OS Recycle Bin" in msg
+        assert "holding folder" in msg
         assert "/p/old.txt" in msg
 
     def test_exception_returns_failure(self, window):
         window.runtime.trash.send_to_trash.side_effect = RuntimeError("kaboom")
         success, msg = window._perform_trash(uuid4(), reason="test")
         assert not success
-        assert "Failed to send to Trash" in msg
+        assert "Not completed" in msg
 
 
 class TestPerformRestore:
@@ -340,14 +340,13 @@ class TestPerformRestore:
         assert "Failed to restore" in msg
 
     def test_restore_impossible_friendly_message(self, window):
-        """RestoreImpossibleError gets a friendlier explanation."""
+        """RestoreImpossibleError already says what to do; pass it on."""
         class RestoreImpossibleError(Exception):
             pass
-        window.runtime.trash.restore.side_effect = RestoreImpossibleError("no path")
+        window.runtime.trash.restore.side_effect = RestoreImpossibleError("Move it back by hand")
         success, msg = window._perform_restore(uuid4())
         assert not success
-        assert "Recycle Bin" in msg
-        assert "manually" in msg
+        assert msg == "Move it back by hand"
 
 
 class TestPerformDissolve:

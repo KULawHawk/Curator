@@ -8,6 +8,7 @@ behavior is covered by ``tests/integration/test_organize_flow.py``.
 from __future__ import annotations
 
 from datetime import datetime
+from curator.services.problems import StepFailed
 from curator._compat.datetime import utcnow_naive
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -264,16 +265,14 @@ class TestOrganizeServicePlan:
         assert plan.refuse.count == 0
         assert plan.completed_at is not None
 
-    def test_repo_failure_returns_empty_plan_without_raising(self):
+    def test_repo_failure_is_not_an_empty_plan(self):
         file_repo = MagicMock()
         file_repo.query.side_effect = RuntimeError("db down")
         safety = MagicMock(spec=SafetyService)
         svc = OrganizeService(file_repo, safety)
 
-        plan = svc.plan(source_id="local")
-        assert plan.total_files == 0
-        # The plan should still have a completed_at so callers can render it.
-        assert plan.completed_at is not None
+        with pytest.raises(StepFailed, match="db down"):
+            svc.plan(source_id="local")
 
     def test_concern_aggregation_in_caution_bucket(self):
         # Three files, two of which have project_file concerns and one

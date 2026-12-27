@@ -21,7 +21,7 @@ from curator.plugins.core import (
 )
 
 
-def _make_file(*, path: str, size: int = 100, xxhash: str | None = None,
+def _make_file(*, path: str, size: int = 100, sha256: str | None = None,
                fuzzy_hash: str | None = None) -> FileEntity:
     """Helper to build a FileEntity with the fields detectors care about."""
     return FileEntity(
@@ -29,7 +29,7 @@ def _make_file(*, path: str, size: int = 100, xxhash: str | None = None,
         source_path=path,
         size=size,
         mtime=utcnow_naive(),
-        xxhash3_128=xxhash,
+        sha256=sha256,
         fuzzy_hash=fuzzy_hash,
     )
 
@@ -39,32 +39,32 @@ def _make_file(*, path: str, size: int = 100, xxhash: str | None = None,
 # ---------------------------------------------------------------------------
 
 class TestLineageHashDup:
-    def test_identical_xxhash_emits_duplicate_edge(self):
+    def test_identical_sha256_emits_duplicate_edge(self):
         plugin = lineage_hash_dup.Plugin()
         h = "deadbeef" * 4
-        a = _make_file(path="/a", xxhash=h)
-        b = _make_file(path="/b", xxhash=h)
+        a = _make_file(path="/a", sha256=h)
+        b = _make_file(path="/b", sha256=h)
         edge = plugin.curator_compute_lineage(file_a=a, file_b=b)
         assert edge is not None
         assert edge.edge_kind == LineageKind.DUPLICATE
         assert edge.confidence == 1.0
         assert edge.detected_by == "curator.core.lineage_hash_dup"
 
-    def test_different_xxhash_no_edge(self):
+    def test_different_sha256_no_edge(self):
         plugin = lineage_hash_dup.Plugin()
-        a = _make_file(path="/a", xxhash="aaaa" * 8)
-        b = _make_file(path="/b", xxhash="bbbb" * 8)
+        a = _make_file(path="/a", sha256="aaaa" * 8)
+        b = _make_file(path="/b", sha256="bbbb" * 8)
         assert plugin.curator_compute_lineage(file_a=a, file_b=b) is None
 
     def test_missing_hash_no_edge(self):
         plugin = lineage_hash_dup.Plugin()
-        a = _make_file(path="/a", xxhash=None)
-        b = _make_file(path="/b", xxhash="bbbb" * 8)
+        a = _make_file(path="/a", sha256=None)
+        b = _make_file(path="/b", sha256="bbbb" * 8)
         assert plugin.curator_compute_lineage(file_a=a, file_b=b) is None
 
     def test_same_curator_id_no_edge(self):
         plugin = lineage_hash_dup.Plugin()
-        f = _make_file(path="/a", xxhash="abc" * 11)
+        f = _make_file(path="/a", sha256="abc" * 11)
         # Pair file with itself — should not emit a self-loop.
         assert plugin.curator_compute_lineage(file_a=f, file_b=f) is None
 
@@ -130,18 +130,18 @@ class TestLineageFuzzyDup:
         b = _make_file(path="/b", fuzzy_hash=None)
         assert plugin.curator_compute_lineage(file_a=a, file_b=b) is None
 
-    def test_same_xxhash_returns_none_lets_dup_detector_handle(self):
-        # If files are exact duplicates (same xxhash), the fuzzy detector
+    def test_same_sha256_returns_none_lets_dup_detector_handle(self):
+        # If files are exact duplicates (same sha256), the fuzzy detector
         # bows out so we don't emit redundant edges. lineage_hash_dup
         # owns DUPLICATE edges.
         plugin = lineage_fuzzy_dup.Plugin()
         h = "abc123" * 5
         a = _make_file(
-            path="/a", xxhash=h,
+            path="/a", sha256=h,
             fuzzy_hash="3:UkLKKIUKact:UAIGi",
         )
         b = _make_file(
-            path="/b", xxhash=h,
+            path="/b", sha256=h,
             fuzzy_hash="3:UkLKKIUKact:UAIGi",
         )
         assert plugin.curator_compute_lineage(file_a=a, file_b=b) is None
