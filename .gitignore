@@ -64,3 +64,8 @@ Github/*.zip
 # OS-level junk
 desktop.ini
 $RECYCLE.BIN/
+
+# Secret files: never commit
+.env
+*.pem
+*.key
