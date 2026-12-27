@@ -67,5 +67,7 @@ $RECYCLE.BIN/
 
 # Secret files: never commit
 .env
+.env.*
+!.env.example
 *.pem
 *.key
