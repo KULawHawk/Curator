@@ -122,7 +122,7 @@ mcp = [
     # Enables LLM clients (Claude Desktop, Claude Code, third-party agents)
     # to query Curator's index, audit log, and lineage via stdio/HTTP.
     # See docs/CURATOR_MCP_SERVER_DESIGN.md for the design.
-    "mcp>=1.20",
+    "mcp>=1.20,<2",
 ]
 
 all = [
