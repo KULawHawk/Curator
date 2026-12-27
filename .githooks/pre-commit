@@ -55,14 +55,18 @@ fi
 # readable when the hooks pass; pytest emits the helpful diagnostic
 # message automatically when a lint fails, so we don't need to add
 # anything.
-QT_QPA_PLATFORM=offscreen "$PYTHON" -m pytest \
+# The output is captured first so that pytest's own exit code is kept. Piping
+# straight into `tail` would report tail's exit code (always 0) under plain
+# POSIX shells such as dash, and a failing lint would be committed.
+PYTEST_EXIT=0
+OUTPUT=$(QT_QPA_PLATFORM=offscreen "$PYTHON" -m pytest \
     tests/unit/test_cli_util.py::test_no_literal_glyphs_in_cli_outside_util \
     tests/unit/test_repo_order_by_lint.py::test_every_order_by_has_deterministic_tie_breaker \
     tests/unit/test_repo_ansi_lint.py::test_no_inline_ansi_strip_regex_outside_conftest \
-    -q --no-header 2>&1 | tail -5
+    -q --no-header 2>&1) || PYTEST_EXIT=$?
+printf '%s\n' "$OUTPUT" | tail -5
 
 # If pytest exited non-zero, refuse the commit.
-PYTEST_EXIT=${PIPESTATUS:-$?}
 if [ "$PYTEST_EXIT" != "0" ]; then
     echo "" >&2
     echo "pre-commit: a lint check failed. Commit refused." >&2
